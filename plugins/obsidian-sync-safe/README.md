@@ -1,20 +1,39 @@
-# SyncSafeVault Obsidian Companion Plugin (`obsidian-sync-safe`)
+# SyncSafeVault Obsidian Companion Plugin (`obsidian-sync-safe` v0.5.0)
 
-Zero-dependency, offline-only desktop companion plugin for Obsidian.
+Zero-dependency, offline-only desktop companion plugin for Obsidian (`isDesktopOnly: true`).
 
-## What It Does
-- Writes `.obsidian/ssv-heartbeat.json` on load and every **30 seconds** with vault name, timestamp, active file path, and open conflict count so `ssvd` can accurately detect silent sync disconnects.
-- Counts unresolved quarantined conflicts inside `.ssv-conflicts/` and surfaces the count in Obsidian's bottom status bar (`SSV: OK` or `SSV: <n> conflict(s)`).
-- Adds two manual commands:
+## English
+
+### What It Does
+- Writes `.obsidian/ssv-heartbeat.json` on load and every **30 seconds** (via `registerInterval`) with vault name, ISO timestamp, active file path, and open conflict count so `ssvd` can accurately detect silent sync disconnects.
+- Counts unresolved quarantined conflicts inside `.ssv-conflicts/` and shows the count in Obsidian's status bar (`SSV: OK` or `SSV: <n> conflict(s)`).
+- Clicking the status bar when conflicts exist launches the local desktop deep link `sync-safe-vault://conflicts` to open the conflict quarantine drawer.
+- Provides three commands:
   - `Write SyncSafeVault heartbeat now`
   - `Check SyncSafeVault conflicts`
-- Makes **zero** outbound network requests and requires **no** build step or npm dependencies.
+  - `Open SyncSafeVault conflict quarantine`
+- **Zero network requests, zero telemetry, zero npm runtime dependencies.**
 
-## Install
-1. Copy this folder (`obsidian-sync-safe/`) into `<your-vault>/.obsidian/plugins/obsidian-sync-safe/`.
-2. In Obsidian, open **Settings → Community plugins**, reload plugins, and enable **SyncSafeVault Companion**.
+### Install
+1. Copy `main.js`, `manifest.json`, and `versions.json` into `<your-vault>/.obsidian/plugins/obsidian-sync-safe/` (or install from Obsidian Community Plugins once published).
+2. Open **Settings → Community plugins**, reload, and enable **SyncSafeVault Companion**.
 3. Pair with `ssv`:
    ```bash
    ssv recipe apply obsidian --path "/path/to/your/vault"
    ```
-   The `obsidian` recipe automatically watches `.obsidian/ssv-heartbeat.json` and ignores transient workspace/cache churn.
+
+---
+
+## 简体中文
+
+### 功能简介
+- 启动时及每隔 **30 秒**（使用 `registerInterval`）向 `.obsidian/ssv-heartbeat.json` 写入本地心跳（库名称、时间戳、当前文件、未解决冲突数量），供 `ssvd` 准确识别静默断连。
+- 自动统计 `.ssv-conflicts/` 中尚未处理的隔离冲突，并在 Obsidian 状态栏显示（`SSV: OK` 或 `SSV: <n> conflict(s)`）。
+- 当存在冲突时，点击状态栏将唤起本地深链 `sync-safe-vault://conflicts`，直达 SyncSafeVault 冲突隔离区。
+- 提供三个命令：立即写入心跳、检查冲突数、打开冲突隔离区。
+- **零出站网络请求、零遥测、零外部依赖。**
+
+### 安装与配对
+1. 将 `main.js`、`manifest.json`、`versions.json` 复制到 `<你的笔记库>/.obsidian/plugins/obsidian-sync-safe/`。
+2. 在 Obsidian **设置 → 第三方插件** 中重新加载并启用 **SyncSafeVault Companion**。
+3. 运行 `ssv recipe apply obsidian --path "/你的笔记库路径"` 完成配对。

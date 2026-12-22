@@ -7,11 +7,17 @@ use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-/// Embedded official Ed25519 verifying (public) key for v0.1 offline lifetime keys.
+/// Key rotation epoch for the embedded Ed25519 verifying key.
+/// Epoch 1 was the retired v0.1-v0.3 RFC 8032 test vector #1 key (rejected in v0.5+).
+/// Epoch 2 is the dedicated v0.5 production public key (private key is never committed).
+pub const EMBEDDED_KEY_EPOCH: u32 = 2;
+
+/// Embedded official Ed25519 verifying (public) key for v0.5+ offline lifetime keys.
 /// Verification happens 100% locally with zero activation server or phone-home.
+/// Rotated away from the RFC 8032 test vector #1 used in v0.1-v0.3 prototypes.
 pub const EMBEDDED_PUBLIC_KEY_BYTES: [u8; 32] = [
-    0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7, 0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64, 0x07, 0x3a,
-    0x0e, 0xe1, 0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25, 0xaf, 0x02, 0x1a, 0x68, 0xf7, 0x07, 0x51, 0x1a,
+    0xf8, 0xc5, 0x7a, 0x40, 0x81, 0x38, 0xaa, 0xb7, 0x6e, 0xd1, 0x96, 0x8d, 0xaa, 0xc4, 0x6e, 0x2c,
+    0x4b, 0xab, 0x99, 0x72, 0x3e, 0x89, 0x3f, 0xb2, 0x15, 0xd9, 0x6c, 0x23, 0xbe, 0x77, 0x3d, 0xe9,
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -20,6 +26,10 @@ pub struct LicensePayload {
     pub holder: String,
     pub tier: String, // "personal_lifetime" | "team"
     pub issued_at: String,
+    #[serde(default)]
+    pub key_epoch: Option<u32>,
+    #[serde(default)]
+    pub edition: Option<String>,
 }
 
 pub fn free_status() -> LicenseStatus {

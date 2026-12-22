@@ -8,7 +8,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 MAX_DMG_BYTES=$((15 * 1024 * 1024))
 
-VERSION="0.3.0"
+VERSION="0.5.0"
 TARGET=""
 SKIP_BUILD=0
 OUTPUT_DMG=""

@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SyncSafeVault — $29 Lifetime Offline License</title>
+  <style>
+    :root {
+      --bg: #0c1118;
+      --surface: #131b26;
+      --border: #243244;
+      --text: #eef3f8;
+      --muted: #98abc0;
+      --accent: #38bdf8;
+      --ok: #34d399;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+    }
+    .wrap { max-width: 920px; margin: 0 auto; padding: 36px 20px 64px; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 40px; }
+    .brand { font-weight: 700; font-size: 18px; letter-spacing: -0.02em; }
+    .lang-btn {
+      background: var(--surface); color: var(--text); border: 1px solid var(--border);
+      padding: 6px 12px; border-radius: 8px; cursor: pointer; font-size: 13px;
+    }
+    h1 { font-size: clamp(28px, 4.5vw, 42px); line-height: 1.15; margin: 0 0 14px; letter-spacing: -0.03em; }
+    .lead { color: var(--muted); font-size: 17px; max-width: 680px; margin: 0 0 28px; }
+    .badges { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 36px; }
+    .badge {
+      font-size: 12px; padding: 4px 10px; border-radius: 999px;
+      border: 1px solid var(--border); background: var(--surface); color: var(--ok);
+    }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 18px; }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 14px; padding: 24px; display: flex; flex-direction: column;
+    }
+    .card.featured { border-color: var(--accent); }
+    .price { font-size: 38px; font-weight: 800; margin: 6px 0 4px; letter-spacing: -0.03em; }
+    .sub { color: var(--muted); font-size: 13px; margin-bottom: 18px; }
+    ul { margin: 0 0 22px; padding-left: 18px; flex: 1; }
+    li { margin-bottom: 8px; font-size: 14px; color: #d8e2ee; }
+    .cta {
+      display: inline-block; text-align: center; text-decoration: none; font-weight: 600;
+      padding: 12px 16px; border-radius: 10px; border: 1px solid var(--border);
+      color: var(--text); background: #1a2636;
+    }
+    .card.featured .cta { background: var(--accent); color: #06131f; border-color: var(--accent); }
+    .note {
+      margin-top: 28px; padding: 16px 18px; border-radius: 12px;
+      border: 1px solid var(--border); background: var(--surface);
+      font-size: 13px; color: var(--muted);
+    }
+    code { background: #0a0f15; padding: 2px 6px; border-radius: 5px; font-size: 12px; color: var(--accent); }
+    footer { margin-top: 40px; font-size: 12px; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">SyncSafeVault <span style="color:var(--muted);font-weight:500;">v0.5.0</span></div>
+      <button id="langToggle" class="lang-btn" type="button">中文</button>
+    </header>
+
+    <h1 data-en="Own your backups forever. Pay once, never phone home."
+        data-zh="永久掌控你的备份。一次买断，永不联网校验。">Own your backups forever. Pay once, never phone home.</h1>
+    <p class="lead"
+       data-en="Local-first sync protection for Obsidian vaults, WPS/Office drafts, CapCut/Jianying projects, and scanned PDFs. Zero accounts, zero cloud subscriptions, zero outbound HTTP/TLS in the default installer."
+       data-zh="面向 Obsidian 笔记库、WPS/Office 文档、剪映草稿与扫描件的纯本地同步防护工具。无需账号、无订阅制，默认安装包零 HTTP/TLS 网络依赖。">
+      Local-first sync protection for Obsidian vaults, WPS/Office drafts, CapCut/Jianying projects, and scanned PDFs. Zero accounts, zero cloud subscriptions, zero outbound HTTP/TLS in the default installer.
+    </p>
+
+    <div class="badges">
+      <span class="badge" data-en="Offline Ed25519 SSV1 Key" data-zh="离线 Ed25519 SSV1 密钥">Offline Ed25519 SSV1 Key</span>
+      <span class="badge" data-en="0 Outbound Packets (Default)" data-zh="默认版零出站流量">0 Outbound Packets (Default)</span>
+      <span class="badge" data-en="macOS · Windows · Linux" data-zh="macOS · Windows · Linux">macOS · Windows · Linux</span>
+      <span class="badge" data-en="Permanent Free Read & Restore" data-zh="快照读取与恢复永久免费">Permanent Free Read & Restore</span>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h2 style="margin:0;font-size:18px;" data-en="Bulk Trash Restorer" data-zh="批量恢复与健康检查">Bulk Trash Restorer</h2>
+        <div class="price">$0</div>
+        <div class="sub" data-en="Free forever · No sign-in" data-zh="永久免费 · 无需登录">Free forever · No sign-in</div>
+        <ul>
+          <li data-en="macOS Trash, Windows $Recycle.Bin & Linux FreeDesktop Trash bulk recovery" data-zh="支持 macOS 废纸篓、Windows 回收站与 Linux Trash 批量恢复">macOS Trash, Windows $Recycle.Bin & Linux FreeDesktop Trash bulk recovery</li>
+          <li data-en="Sync-health diagnostics (ssv doctor) & placeholder detection" data-zh="同步健康诊断（ssv doctor）与云占位符检测">Sync-health diagnostics (ssv doctor) & placeholder detection</li>
+          <li data-en="1 watched folder with local FastCDC snapshots" data-zh="1 个监控目录与本地 FastCDC 快照">1 watched folder with local FastCDC snapshots</li>
+          <li data-en="Reading & restoring existing snapshots stays free forever" data-zh="读取与恢复已有快照永久免费">Reading & restoring existing snapshots stays free forever</li>
+        </ul>
+        <a class="cta" href="https://github.com/qjx12388/sync-safe-vault/releases"
+           data-en="Download Free Installer" data-zh="下载免费安装包">Download Free Installer</a>
+      </div>
+
+      <div class="card featured">
+        <h2 style="margin:0;font-size:18px;" data-en="Personal Lifetime" data-zh="个人永久买断版">Personal Lifetime</h2>
+        <div class="price">$29</div>
+        <div class="sub" data-en="One-time payment · Delivered as .ssvlic + email receipt" data-zh="一次性买断 · 立即交付 .ssvlic 与离线密钥">One-time payment · Delivered as .ssvlic + email receipt</div>
+        <ul>
+          <li data-en="Unlimited watched folders across Obsidian, WPS, CapCut & cloud drives" data-zh="无限监控目录（Obsidian、WPS、剪映与云盘）">Unlimited watched folders across Obsidian, WPS, CapCut & cloud drives</li>
+          <li data-en="Silent-disconnect watchdog, burst auto-pinning & conflict quarantine" data-zh="静默断连监测、突发自动固定快照与冲突隔离">Silent-disconnect watchdog, burst auto-pinning & conflict quarantine</li>
+          <li data-en="3-way Markdown merge preserving base/local/incoming" data-zh="保留三方版本的 Markdown 三方合并">3-way Markdown merge preserving base/local/incoming</li>
+          <li data-en="Opt-in BYO encrypted replica (S3 / Cloudflare R2 / WebDAV via --features s3-replica)" data-zh="可选自建加密远端副本（S3 / R2 / WebDAV，需 s3-replica 特性版）">Opt-in BYO encrypted replica (S3 / Cloudflare R2 / WebDAV via --features s3-replica)</li>
+        </ul>
+        <a class="cta" href="#checkout-placeholder"
+           data-en="Buy Lifetime Key — $29 (MoR Checkout Template)" data-zh="购买永久密钥 — $29（MoR 结账模板）">Buy Lifetime Key — $29 (MoR Checkout Template)</a>
+      </div>
+    </div>
+
+    <div id="checkout-placeholder" class="note">
+      <strong data-en="Zero-Server Offline Fulfillment:" data-zh="零服务器离线交付：">Zero-Server Offline Fulfillment:</strong>
+      <span data-en="Connect this static template to your Merchant of Record (Stripe Checkout / Lemon Squeezy / Paddle). Upon payment, deliver an offline Ed25519 token formatted as "
+            data-zh="将此静态模板接入你的 MoR 收单服务（Stripe Checkout / Lemon Squeezy / Paddle）。付款完成后直接下发离线 Ed25519 密钥，格式为 ">
+        Connect this static template to your Merchant of Record (Stripe Checkout / Lemon Squeezy / Paddle). Upon payment, deliver an offline Ed25519 token formatted as 
+      </span>
+      <code>SSV1.&lt;payload&gt;.&lt;signature&gt;</code>
+      <span data-en=" (epoch 2). Zero telemetry, zero activation server, zero DRM lockouts."
+            data-zh="（epoch 2）。无遥测、无激活服务器、无 DRM 锁定。">
+         (epoch 2). Zero telemetry, zero activation server, zero DRM lockouts.
+      </span>
+    </div>
+
+    <footer>
+      <span data-en="Zero third-party scripts · Zero cookies · Zero analytics · Source & checksums on GitHub."
+            data-zh="零第三方脚本 · 零 Cookie · 零统计追踪 · 源码与校验和托管于 GitHub。">
+        Zero third-party scripts · Zero cookies · Zero analytics · Source & checksums on GitHub.
+      </span>
+    </footer>
+  </div>
+
+  <script>
+    (function () {
+      var lang = "en";
+      var btn = document.getElementById("langToggle");
+      btn.addEventListener("click", function () {
+        lang = lang === "en" ? "zh" : "en";
+        document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+        btn.textContent = lang === "en" ? "中文" : "EN";
+        var nodes = document.querySelectorAll("[data-en]");
+        for (var i = 0; i < nodes.length; i++) {
+          nodes[i].textContent = nodes[i].getAttribute(lang === "en" ? "data-en" : "data-zh");
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

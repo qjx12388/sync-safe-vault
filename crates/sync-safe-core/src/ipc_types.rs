@@ -244,6 +244,20 @@ pub struct ReplicaConfig {
     pub last_push_at: Option<i64>,
     pub last_verify_at: Option<i64>,
     pub last_verify_ok: Option<bool>,
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    #[serde(default)]
+    pub bucket: Option<String>,
+    #[serde(default)]
+    pub region: Option<String>,
+    #[serde(default)]
+    pub prefix: Option<String>,
+    #[serde(default)]
+    pub path_style: bool,
+    /// Opaque lookup identifier in the OS keyring / 0600 credential file.
+    /// NEVER stores raw access keys, secret keys, session tokens, or passwords.
+    #[serde(default)]
+    pub credential_ref: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -256,6 +270,16 @@ pub struct ReplicaStatus {
     pub last_verify_at: Option<i64>,
     pub last_verify_ok: Option<bool>,
     pub encryption: String,
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    #[serde(default)]
+    pub bucket: Option<String>,
+    #[serde(default)]
+    pub region: Option<String>,
+    #[serde(default)]
+    pub prefix: Option<String>,
+    #[serde(default)]
+    pub remote_feature_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

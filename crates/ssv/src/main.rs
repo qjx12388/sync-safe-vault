@@ -267,10 +267,42 @@ enum ConflictsCmd {
 #[derive(Subcommand, Debug)]
 enum ReplicaCmd {
     Configure {
-        #[arg(long, default_value = "local-dir")]
+        /// local | local-dir | s3 | r2 | webdav
+        #[arg(long, default_value = "local")]
         backend: String,
+        /// Local/NAS/USB directory path (for local / local-dir backends)
         #[arg(long)]
-        path: PathBuf,
+        path: Option<PathBuf>,
+        /// Remote endpoint URL (for s3 | r2 | webdav backends)
+        #[arg(long)]
+        endpoint: Option<String>,
+        /// Bucket name (for s3 | r2 backends)
+        #[arg(long)]
+        bucket: Option<String>,
+        /// Signing region (default: 'auto' for r2, 'us-east-1' for s3)
+        #[arg(long)]
+        region: Option<String>,
+        /// Optional bucket/directory prefix scoping multiple vaults
+        #[arg(long)]
+        prefix: Option<String>,
+        /// Use path-style S3 URLs (MinIO / custom endpoints)
+        #[arg(long)]
+        path_style: bool,
+        /// Access key ID (or SSV_S3_ACCESS_KEY_ID; stored only in OS keyring / 0600 fallback)
+        #[arg(long)]
+        access_key_id: Option<String>,
+        /// Secret access key (or SSV_S3_SECRET_ACCESS_KEY; NEVER written to SQLite/TOML/logs)
+        #[arg(long)]
+        secret_access_key: Option<String>,
+        /// Optional session token (or SSV_S3_SESSION_TOKEN)
+        #[arg(long)]
+        session_token: Option<String>,
+        /// WebDAV username (or SSV_WEBDAV_USER)
+        #[arg(long)]
+        username: Option<String>,
+        /// WebDAV password (or SSV_WEBDAV_PASSWORD; NEVER written to SQLite/TOML/logs)
+        #[arg(long)]
+        password: Option<String>,
         /// Optional passphrase (falls back to SSV_REPLICA_PASSPHRASE env var)
         #[arg(long)]
         passphrase: Option<String>,
@@ -749,6 +781,16 @@ fn main() -> Result<()> {
             ReplicaCmd::Configure {
                 backend,
                 path,
+                endpoint,
+                bucket,
+                region,
+                prefix,
+                path_style,
+                access_key_id,
+                secret_access_key,
+                session_token,
+                username,
+                password,
                 passphrase,
             } => {
                 let pw = passphrase
@@ -758,11 +800,78 @@ fn main() -> Result<()> {
                             "passphrase required via --passphrase or SSV_REPLICA_PASSPHRASE"
                         )
                     })?;
-                let rcfg = configure_local_replica(&conn, &paths, &backend, &path, &pw)?;
+                let norm = backend.trim().to_ascii_lowercase().replace('-', "_");
+                let rcfg = if norm == "local" || norm == "local_dir" {
+                    let target = path.ok_or_else(|| {
+                        anyhow::anyhow!("--path <dir> is required for local replica backend")
+                    })?;
+                    configure_local_replica(&conn, &paths, &backend, &target, &pw)?
+                } else if matches!(norm.as_str(), "s3" | "r2" | "webdav") {
+                    #[cfg(feature = "s3-replica")]
+                    {
+                        use sync_safe_core::replica_remote::keyring_store::{
+                            OsKeyringStore, RemoteCredentials,
+                        };
+                        use sync_safe_core::replica_remote::{
+                            configure_remote_replica, RemoteConfigureRequest,
+                        };
+                        let ep = endpoint.as_deref().ok_or_else(|| {
+                            anyhow::anyhow!("--endpoint <url> is required for {norm} backend")
+                        })?;
+                        let cli_creds = RemoteCredentials {
+                            access_key_id,
+                            secret_access_key,
+                            session_token,
+                            username,
+                            password,
+                        };
+                        let creds = cli_creds.merged_with_fallback(&RemoteCredentials::from_env());
+                        let secret_store = OsKeyringStore::for_store(&paths);
+                        configure_remote_replica(
+                            &conn,
+                            &paths,
+                            &RemoteConfigureRequest {
+                                backend: &norm,
+                                endpoint: ep,
+                                bucket: bucket.as_deref(),
+                                region: region.as_deref(),
+                                prefix: prefix.as_deref(),
+                                path_style,
+                                passphrase: &pw,
+                                credentials: &creds,
+                            },
+                            &secret_store,
+                        )?
+                    }
+                    #[cfg(not(feature = "s3-replica"))]
+                    {
+                        let _ = (
+                            endpoint,
+                            bucket,
+                            region,
+                            prefix,
+                            path_style,
+                            access_key_id,
+                            secret_access_key,
+                            session_token,
+                            username,
+                            password,
+                        );
+                        bail!(
+                            "remote replica backend '{backend}' requires building with --features s3-replica (default build is zero-network)"
+                        );
+                    }
+                } else {
+                    bail!("unsupported replica backend '{backend}': expected local|local-dir|s3|r2|webdav");
+                };
                 print_output(cli.json, &rcfg, || {
                     println!(
                         "Configured encrypted replica ({}) -> {} (XChaCha20-Poly1305 SSVE v1)",
                         rcfg.backend, rcfg.target_path
+                    );
+                    println!(
+                        "RECOVERY KIT WARNING: SyncSafeVault has zero key escrow or password reset. Back up your passphrase and '{}' offline.",
+                        paths.replica_key_file.display()
                     );
                 })?;
             }
@@ -771,11 +880,14 @@ fn main() -> Result<()> {
                 print_output(cli.json, &st, || {
                     if st.configured {
                         println!(
-                            "Replica configured: backend={:?} target={:?} key_present={} last_verify_ok={:?}",
-                            st.backend, st.target_path, st.key_present, st.last_verify_ok
+                            "Replica configured: backend={:?} target={:?} key_present={} remote_feature={} last_verify_ok={:?}",
+                            st.backend, st.target_path, st.key_present, st.remote_feature_enabled, st.last_verify_ok
                         );
                     } else {
-                        println!("Replica not configured.");
+                        println!(
+                            "Replica not configured (remote_feature={}).",
+                            st.remote_feature_enabled
+                        );
                     }
                 })?;
             }
@@ -783,8 +895,32 @@ fn main() -> Result<()> {
                 let rcfg = load_replica_config(&conn)?
                     .ok_or_else(|| anyhow::anyhow!("replica not configured"))?;
                 let keys = resolve_replica_keys(&paths, &rcfg, passphrase.as_deref())?;
-                let backend = LocalDirBackend::new(&rcfg.target_path);
-                let rep = push_replica(&conn, &store, &backend, &keys)?;
+                let rep = if rcfg.backend == "local_dir" {
+                    let backend = LocalDirBackend::new(&rcfg.target_path);
+                    push_replica(&conn, &store, &backend, &keys)?
+                } else {
+                    #[cfg(feature = "s3-replica")]
+                    {
+                        let creds = sync_safe_core::replica_remote::resolve_remote_credentials(
+                            &paths, &rcfg, None,
+                        )?;
+                        let backend =
+                            sync_safe_core::replica_remote::open_remote_backend(&rcfg, &creds)?;
+                        sync_safe_core::replica::push_replica_streaming(
+                            &conn,
+                            &store,
+                            backend.as_ref(),
+                            &keys,
+                        )?
+                    }
+                    #[cfg(not(feature = "s3-replica"))]
+                    {
+                        bail!(
+                            "remote replica backend '{}' requires building with --features s3-replica (default build is zero-network)",
+                            rcfg.backend
+                        );
+                    }
+                };
                 print_output(cli.json, &rep, || {
                     println!(
                         "Replica push complete: uploaded={} skipped={} bytes={} snapshots={} files={}",
@@ -803,8 +939,33 @@ fn main() -> Result<()> {
                 let rcfg = load_replica_config(&conn)?
                     .ok_or_else(|| anyhow::anyhow!("replica not configured"))?;
                 let keys = resolve_replica_keys(&paths, &rcfg, passphrase.as_deref())?;
-                let backend = LocalDirBackend::new(&rcfg.target_path);
-                let rep = pull_replica(&conn, &store, &backend, &keys, restore_to.as_deref())?;
+                let rep = if rcfg.backend == "local_dir" {
+                    let backend = LocalDirBackend::new(&rcfg.target_path);
+                    pull_replica(&conn, &store, &backend, &keys, restore_to.as_deref())?
+                } else {
+                    #[cfg(feature = "s3-replica")]
+                    {
+                        let creds = sync_safe_core::replica_remote::resolve_remote_credentials(
+                            &paths, &rcfg, None,
+                        )?;
+                        let backend =
+                            sync_safe_core::replica_remote::open_remote_backend(&rcfg, &creds)?;
+                        sync_safe_core::replica::pull_replica_streaming(
+                            &conn,
+                            &store,
+                            backend.as_ref(),
+                            &keys,
+                            restore_to.as_deref(),
+                        )?
+                    }
+                    #[cfg(not(feature = "s3-replica"))]
+                    {
+                        bail!(
+                            "remote replica backend '{}' requires building with --features s3-replica (default build is zero-network)",
+                            rcfg.backend
+                        );
+                    }
+                };
                 print_output(cli.json, &rep, || {
                     println!(
                         "Replica pull complete: downloaded={} verified={} snapshots={} files={} restored={}",
@@ -820,8 +981,31 @@ fn main() -> Result<()> {
                 let rcfg = load_replica_config(&conn)?
                     .ok_or_else(|| anyhow::anyhow!("replica not configured"))?;
                 let keys = resolve_replica_keys(&paths, &rcfg, passphrase.as_deref())?;
-                let backend = LocalDirBackend::new(&rcfg.target_path);
-                let rep = verify_replica(Some(&conn), &backend, &keys)?;
+                let rep = if rcfg.backend == "local_dir" {
+                    let backend = LocalDirBackend::new(&rcfg.target_path);
+                    verify_replica(Some(&conn), &backend, &keys)?
+                } else {
+                    #[cfg(feature = "s3-replica")]
+                    {
+                        let creds = sync_safe_core::replica_remote::resolve_remote_credentials(
+                            &paths, &rcfg, None,
+                        )?;
+                        let backend =
+                            sync_safe_core::replica_remote::open_remote_backend(&rcfg, &creds)?;
+                        sync_safe_core::replica::verify_replica_streaming(
+                            Some(&conn),
+                            backend.as_ref(),
+                            &keys,
+                        )?
+                    }
+                    #[cfg(not(feature = "s3-replica"))]
+                    {
+                        bail!(
+                            "remote replica backend '{}' requires building with --features s3-replica (default build is zero-network)",
+                            rcfg.backend
+                        );
+                    }
+                };
                 print_output(cli.json, &rep, || {
                     println!(
                         "Replica verify: ok={} manifest_ok={} checked={} ok_chunks={} corrupted={} missing={}",

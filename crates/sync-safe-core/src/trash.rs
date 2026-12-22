@@ -111,6 +111,112 @@ pub fn default_macos_trash_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FreeDesktopTrashMeta {
+    pub orig_path: String,
+    pub deleted_at_ns: i64,
+}
+
+/// Decodes RFC 3986 percent-encoded UTF-8 bytes used in FreeDesktop `.trashinfo` `Path=` entries.
+pub fn percent_decode_utf8(input: &str) -> Result<String> {
+    let raw = input.as_bytes();
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%' {
+            if i + 2 >= raw.len() {
+                return Err(SsvError::InvalidInput(format!(
+                    "truncated percent-escape in .trashinfo Path=: {input}"
+                )));
+            }
+            let hi = hex_nibble(raw[i + 1]).ok_or_else(|| {
+                SsvError::InvalidInput(format!("invalid percent-escape in .trashinfo: {input}"))
+            })?;
+            let lo = hex_nibble(raw[i + 2]).ok_or_else(|| {
+                SsvError::InvalidInput(format!("invalid percent-escape in .trashinfo: {input}"))
+            })?;
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(raw[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| {
+        SsvError::InvalidInput("invalid UTF-8 sequence in .trashinfo Path=".into())
+    })
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Parses a FreeDesktop Trash Spec 1.0 `.trashinfo` file (`~/.local/share/Trash/info/*.trashinfo`).
+/// Works identically across macOS, Linux, and Windows for fixture testing and cross-platform recovery.
+pub fn parse_trashinfo(text: &str) -> Result<FreeDesktopTrashMeta> {
+    let mut in_section = false;
+    let mut path_raw: Option<String> = None;
+    let mut deleted_raw: Option<String> = None;
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed == "[Trash Info]" {
+            in_section = true;
+            continue;
+        }
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_section = false;
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        if let Some(val) = trimmed.strip_prefix("Path=") {
+            path_raw = Some(val.to_string());
+        } else if let Some(val) = trimmed.strip_prefix("DeletionDate=") {
+            deleted_raw = Some(val.to_string());
+        }
+    }
+
+    let orig_path = percent_decode_utf8(
+        path_raw
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| SsvError::InvalidInput("missing Path= in .trashinfo".into()))?,
+    )?;
+    let deleted_at_ns = match deleted_raw.as_deref().filter(|s| !s.is_empty()) {
+        Some(ts) => crate::config::parse_iso_to_ns(ts)?,
+        None => now_ns(),
+    };
+    Ok(FreeDesktopTrashMeta {
+        orig_path,
+        deleted_at_ns,
+    })
+}
+
+/// Returns default Linux FreeDesktop Trash directories (`$XDG_DATA_HOME/Trash` or `~/.local/share/Trash`).
+pub fn default_linux_trash_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share")));
+    if let Some(b) = base {
+        let trash = b.join("Trash");
+        if trash.exists() {
+            dirs.push(trash);
+        }
+    }
+    dirs
+}
+
 /// Pure cross-platform helper converting Windows paths of length >= 248 chars
 /// (UTF-16 code units or Unicode chars) to extended-length `\\?\` syntax.
 pub fn normalize_windows_long_path(path: &str) -> String {
@@ -201,7 +307,22 @@ pub fn trash_accessible() -> bool {
     {
         !default_windows_recycle_dirs().is_empty()
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(target_os = "linux")]
+    {
+        let dirs = default_linux_trash_dirs();
+        if dirs.is_empty() {
+            return true;
+        }
+        return dirs.iter().all(|d| {
+            let info = d.join("info");
+            if info.exists() {
+                fs::read_dir(info).is_ok()
+            } else {
+                fs::read_dir(d).is_ok()
+            }
+        });
+    }
+    #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
     {
         true
     }
@@ -213,6 +334,8 @@ pub fn trash_accessible() -> bool {
 /// - `"trash"` / `"mac_trash"` -> default OS Trash directories
 /// - `"mac_trash:<dir>"` -> explicit directory (great for tests/custom volumes)
 /// - `"win_recycle:<dir>"` -> directory containing `$I*` / `$R*` Recycle Bin fixtures
+/// - `"linux_trash"` / `"freedesktop_trash"` -> default FreeDesktop Trash directories
+/// - `"linux_trash:<dir>"` / `"freedesktop_trash:<dir>"` -> explicit FreeDesktop Trash root (`info/` + `files/`)
 /// - `"snapshot:<snap_id>"` -> files present in a snapshot (or deleted since)
 pub fn scan_sources(conn: &Connection, sources: &[String]) -> Result<TrashScanResult> {
     let scan_id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
@@ -249,7 +372,25 @@ pub fn scan_sources(conn: &Connection, sources: &[String]) -> Result<TrashScanRe
                         }
                     }
                 }
-                #[cfg(not(windows))]
+                #[cfg(target_os = "linux")]
+                {
+                    if src == "trash" {
+                        for dir in default_linux_trash_dirs() {
+                            let (n, b, m) = index_freedesktop_trash_dir(&mut stmt, &scan_id, &dir)?;
+                            total_items += n;
+                            total_bytes += b;
+                            missing_payloads += m;
+                        }
+                    } else {
+                        for dir in default_macos_trash_dirs() {
+                            let (n, b, m) = index_mac_trash_dir(&mut stmt, &scan_id, &dir)?;
+                            total_items += n;
+                            total_bytes += b;
+                            missing_payloads += m;
+                        }
+                    }
+                }
+                #[cfg(not(any(windows, target_os = "linux")))]
                 {
                     for dir in default_macos_trash_dirs() {
                         let (n, b, m) = index_mac_trash_dir(&mut stmt, &scan_id, &dir)?;
@@ -257,6 +398,13 @@ pub fn scan_sources(conn: &Connection, sources: &[String]) -> Result<TrashScanRe
                         total_bytes += b;
                         missing_payloads += m;
                     }
+                }
+            } else if src == "linux_trash" || src == "freedesktop_trash" {
+                for dir in default_linux_trash_dirs() {
+                    let (n, b, m) = index_freedesktop_trash_dir(&mut stmt, &scan_id, &dir)?;
+                    total_items += n;
+                    total_bytes += b;
+                    missing_payloads += m;
                 }
             } else if src == "win_recycle" {
                 #[cfg(windows)]
@@ -275,6 +423,15 @@ pub fn scan_sources(conn: &Connection, sources: &[String]) -> Result<TrashScanRe
                 missing_payloads += m;
             } else if let Some(dir_str) = src.strip_prefix("win_recycle:") {
                 let (n, b, m) = index_win_recycle_dir(&mut stmt, &scan_id, Path::new(dir_str))?;
+                total_items += n;
+                total_bytes += b;
+                missing_payloads += m;
+            } else if let Some(dir_str) = src
+                .strip_prefix("linux_trash:")
+                .or_else(|| src.strip_prefix("freedesktop_trash:"))
+            {
+                let (n, b, m) =
+                    index_freedesktop_trash_dir(&mut stmt, &scan_id, Path::new(dir_str))?;
                 total_items += n;
                 total_bytes += b;
                 missing_payloads += m;
@@ -361,6 +518,85 @@ fn index_mac_trash_dir(
         ])?;
         items += 1;
         bytes = bytes.saturating_add(size);
+    }
+
+    Ok((items, bytes, missing))
+}
+
+fn index_freedesktop_trash_dir(
+    stmt: &mut rusqlite::CachedStatement<'_>,
+    scan_id: &str,
+    trash_root: &Path,
+) -> Result<(i64, i64, i64)> {
+    let info_dir = trash_root.join("info");
+    let files_dir = trash_root.join("files");
+    if !info_dir.is_dir() {
+        return Ok((0, 0, 0));
+    }
+
+    let mut items = 0i64;
+    let mut bytes = 0i64;
+    let mut missing = 0i64;
+
+    let mut entries: Vec<_> = fs::read_dir(&info_dir)?.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+
+    for entry in entries {
+        let fname = entry.file_name().to_string_lossy().to_string();
+        let Some(item_name) = fname.strip_suffix(".trashinfo") else {
+            continue;
+        };
+        let raw = match fs::read_to_string(entry.path()) {
+            Ok(s) => s,
+            Err(_) => continue,
+        };
+        let meta = match parse_trashinfo(&raw) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        let payload_path = files_dir.join(item_name);
+        let (payload_ref, confidence, size_bytes) = if payload_path.exists() {
+            let sz = fs::symlink_metadata(&payload_path)
+                .map(|m| {
+                    if m.is_file() {
+                        m.len() as i64
+                    } else if m.is_dir() {
+                        WalkDir::new(&payload_path)
+                            .follow_links(false)
+                            .into_iter()
+                            .flatten()
+                            .filter(|e| e.file_type().is_file())
+                            .filter_map(|e| e.metadata().ok())
+                            .map(|mm| mm.len() as i64)
+                            .sum()
+                    } else {
+                        0
+                    }
+                })
+                .unwrap_or(0);
+            (
+                payload_path.to_string_lossy().to_string(),
+                "exact",
+                sz,
+            )
+        } else {
+            missing += 1;
+            ("payload_missing".to_string(), "missing", 0)
+        };
+        let ext = extract_ext(&meta.orig_path);
+
+        stmt.execute(params![
+            scan_id,
+            "linux_trash",
+            meta.orig_path,
+            confidence,
+            payload_ref,
+            ext,
+            size_bytes,
+            meta.deleted_at_ns,
+        ])?;
+        items += 1;
+        bytes = bytes.saturating_add(size_bytes);
     }
 
     Ok((items, bytes, missing))
@@ -703,5 +939,60 @@ mod tests {
 
         let long_fwd = format!("C:/Users/Alice/{}/note.md", "folder_".repeat(38));
         assert!(normalize_windows_long_path(&long_fwd).starts_with(r"\\?\C:\Users\Alice\"));
+    }
+
+    #[test]
+    fn freedesktop_trashinfo_parsing_and_scan_with_missing_payload() {
+        let info = "[Trash Info]\n\
+Path=/home/alice/Obsidian/%E7%AC%94%E8%AE%B0/Meeting%20Notes%202026.md\n\
+DeletionDate=2026-12-22T07:15:30Z\n";
+        let meta = parse_trashinfo(info).unwrap();
+        assert_eq!(
+            meta.orig_path,
+            "/home/alice/Obsidian/笔记/Meeting Notes 2026.md"
+        );
+        assert_eq!(meta.deleted_at_ns, 1_797_923_730_000_000_000);
+
+        // Missing header fails cleanly.
+        assert!(parse_trashinfo("Path=/tmp/foo.txt\n").is_err());
+
+        // Scan full FreeDesktop Trash layout: one valid file + one missing payload.
+        let tmp = tempfile::tempdir().unwrap();
+        let trash_root = tmp.path().join("Trash");
+        fs::create_dir_all(trash_root.join("info")).unwrap();
+        fs::create_dir_all(trash_root.join("files")).unwrap();
+        let payload = b"hello freedesktop trash";
+        fs::write(trash_root.join("files/note.md"), payload).unwrap();
+        fs::write(
+            trash_root.join("info/note.md.trashinfo"),
+            "[Trash Info]\nPath=/home/alice/Docs/%E6%96%87%E6%A1%A3%201.md\nDeletionDate=2026-12-22T08:00:00\n",
+        )
+        .unwrap();
+        fs::write(
+            trash_root.join("info/orphan.pdf.trashinfo"),
+            "[Trash Info]\nPath=/home/alice/Docs/orphan.pdf\nDeletionDate=2026-12-22T08:05:00Z\n",
+        )
+        .unwrap();
+
+        let store_paths = crate::config::StorePaths::from_root(tmp.path().join("store"));
+        let conn = crate::db::open_store_db(&store_paths).unwrap();
+        let scan = scan_sources(
+            &conn,
+            &[format!("linux_trash:{}", trash_root.display())],
+        )
+        .unwrap();
+        assert_eq!(scan.total_items, 2);
+        assert_eq!(scan.missing_payloads, 1);
+        assert_eq!(scan.total_bytes, payload.len() as i64);
+
+        let page = query_trash(&conn, &scan.scan_id, &TrashQueryFilter::default(), None, 20).unwrap();
+        assert_eq!(page.items.len(), 2);
+        let orphan = page.items.iter().find(|i| i.payload_ref == "payload_missing").unwrap();
+        assert_eq!(orphan.path_confidence, "missing");
+        assert_eq!(orphan.source_kind, "linux_trash");
+        let note = page.items.iter().find(|i| i.payload_ref != "payload_missing").unwrap();
+        assert_eq!(note.path_confidence, "exact");
+        assert_eq!(note.orig_path.as_deref(), Some("/home/alice/Docs/文档 1.md"));
+        assert_eq!(note.ext.as_deref(), Some("md"));
     }
 }

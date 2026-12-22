@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=SyncSafeVault
+GenericName=Sync Health & Snapshot Vault
+Comment=Local-first sync protection, bulk Trash recovery, and conflict quarantine
+Exec=sync-safe-vault-tray %u
+Icon=sync-safe-vault
+Terminal=false
+Categories=Utility;Archiving;FileTools;
+MimeType=x-scheme-handler/sync-safe-vault;
+StartupWMClass=SyncSafeVault
+Keywords=backup;obsidian;snapshot;sync;trash;recovery;

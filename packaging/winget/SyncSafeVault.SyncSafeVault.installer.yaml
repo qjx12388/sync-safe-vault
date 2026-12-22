@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
 PackageIdentifier: SyncSafeVault.SyncSafeVault
-PackageVersion: 0.3.0
+PackageVersion: 0.5.0
 InstallerType: wix
 Scope: user
 InstallModes:
@@ -10,10 +10,10 @@ InstallModes:
 UpgradeBehavior: install
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/qjx12388/sync-safe-vault/releases/download/v0.3.0/SyncSafeVault-0.3.0-x64.msi
+    InstallerUrl: https://github.com/qjx12388/sync-safe-vault/releases/download/v0.5.0/SyncSafeVault-0.5.0-x64.msi
     InstallerSha256: REPLACE_WITH_RELEASE_SHA256_X64
   - Architecture: arm64
-    InstallerUrl: https://github.com/qjx12388/sync-safe-vault/releases/download/v0.3.0/SyncSafeVault-0.3.0-arm64.msi
+    InstallerUrl: https://github.com/qjx12388/sync-safe-vault/releases/download/v0.5.0/SyncSafeVault-0.5.0-arm64.msi
     InstallerSha256: REPLACE_WITH_RELEASE_SHA256_ARM64
 ManifestType: installer
 ManifestVersion: 1.6.0

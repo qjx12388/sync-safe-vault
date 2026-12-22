@@ -417,25 +417,80 @@ fn dispatch_inner(
                 .ok_or_else(|| anyhow::anyhow!("replica not configured"))?;
             let pw = params.get("passphrase").and_then(|v| v.as_str());
             let keys = resolve_replica_keys(&state.paths, &cfg, pw)?;
-            let backend = LocalDirBackend::new(&cfg.target_path);
-            Ok(serde_json::to_value(push_replica(
-                &conn,
-                &state.store,
-                &backend,
-                &keys,
-            )?)?)
+            if cfg.backend == "local_dir" {
+                let backend = LocalDirBackend::new(&cfg.target_path);
+                Ok(serde_json::to_value(push_replica(
+                    &conn,
+                    &state.store,
+                    &backend,
+                    &keys,
+                )?)?)
+            } else {
+                #[cfg(feature = "s3-replica")]
+                {
+                    let creds = sync_safe_core::replica_remote::resolve_remote_credentials(
+                        &state.paths,
+                        &cfg,
+                        None,
+                    )?;
+                    let backend =
+                        sync_safe_core::replica_remote::open_remote_backend(&cfg, &creds)?;
+                    Ok(serde_json::to_value(
+                        sync_safe_core::replica::push_replica_streaming(
+                            &conn,
+                            &state.store,
+                            backend.as_ref(),
+                            &keys,
+                        )?,
+                    )?)
+                }
+                #[cfg(not(feature = "s3-replica"))]
+                {
+                    Err(anyhow::anyhow!(
+                        "remote replica backend '{}' requires building ssvd with --features s3-replica",
+                        cfg.backend
+                    ))
+                }
+            }
         }
         "replica.verify" => {
             let cfg = load_replica_config(&conn)?
                 .ok_or_else(|| anyhow::anyhow!("replica not configured"))?;
             let pw = params.get("passphrase").and_then(|v| v.as_str());
             let keys = resolve_replica_keys(&state.paths, &cfg, pw)?;
-            let backend = LocalDirBackend::new(&cfg.target_path);
-            Ok(serde_json::to_value(verify_replica(
-                Some(&conn),
-                &backend,
-                &keys,
-            )?)?)
+            if cfg.backend == "local_dir" {
+                let backend = LocalDirBackend::new(&cfg.target_path);
+                Ok(serde_json::to_value(verify_replica(
+                    Some(&conn),
+                    &backend,
+                    &keys,
+                )?)?)
+            } else {
+                #[cfg(feature = "s3-replica")]
+                {
+                    let creds = sync_safe_core::replica_remote::resolve_remote_credentials(
+                        &state.paths,
+                        &cfg,
+                        None,
+                    )?;
+                    let backend =
+                        sync_safe_core::replica_remote::open_remote_backend(&cfg, &creds)?;
+                    Ok(serde_json::to_value(
+                        sync_safe_core::replica::verify_replica_streaming(
+                            Some(&conn),
+                            backend.as_ref(),
+                            &keys,
+                        )?,
+                    )?)
+                }
+                #[cfg(not(feature = "s3-replica"))]
+                {
+                    Err(anyhow::anyhow!(
+                        "remote replica backend '{}' requires building ssvd with --features s3-replica",
+                        cfg.backend
+                    ))
+                }
+            }
         }
         "doctor.run" => {
             let paths: Vec<String> = params

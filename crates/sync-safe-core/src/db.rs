@@ -132,6 +132,16 @@ CREATE TABLE IF NOT EXISTS app_meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS replica_multipart_uploads (
+  object_key TEXT PRIMARY KEY,
+  upload_id TEXT NOT NULL,
+  part_size INTEGER NOT NULL,
+  total_bytes INTEGER NOT NULL,
+  completed_parts_json TEXT NOT NULL DEFAULT '[]',
+  content_hash_hex TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
 "#;
 
 pub fn open_db(db_path: &Path) -> Result<Connection> {
@@ -391,6 +401,124 @@ pub fn list_snapshots(
         }
     }
     Ok(out)
+}
+
+/// Paginates through ALL snapshots using a strict keyset cursor `(created_at DESC, id DESC)`
+/// with zero `OFFSET` and zero hard cap (fixes the former 100,000 snapshot limit).
+pub fn list_snapshots_all_paginated(
+    conn: &Connection,
+    page_size: usize,
+) -> Result<Vec<SnapshotRecord>> {
+    let limit = page_size.clamp(1, 5000) as i64;
+    let mut out = Vec::new();
+    let mut cursor: Option<(i64, String)> = None;
+    loop {
+        let batch: Vec<SnapshotRecord> = match cursor {
+            None => {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT id, root_id, created_at, reason, pinned, total_files, total_bytes
+                     FROM snapshots
+                     ORDER BY created_at DESC, id DESC
+                     LIMIT ?1",
+                )?;
+                let rows = stmt.query_map(params![limit], row_to_snapshot)?;
+                rows.collect::<std::result::Result<Vec<_>, _>>()?
+            }
+            Some((last_ts, ref last_id)) => {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT id, root_id, created_at, reason, pinned, total_files, total_bytes
+                     FROM snapshots
+                     WHERE created_at < ?1 OR (created_at = ?1 AND id < ?2)
+                     ORDER BY created_at DESC, id DESC
+                     LIMIT ?3",
+                )?;
+                let rows = stmt.query_map(params![last_ts, last_id, limit], row_to_snapshot)?;
+                rows.collect::<std::result::Result<Vec<_>, _>>()?
+            }
+        };
+        let fetched = batch.len();
+        if let Some(last) = batch.last() {
+            cursor = Some((last.created_at, last.id.clone()));
+        }
+        out.extend(batch);
+        if (fetched as i64) < limit {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct MultipartUploadCheckpoint {
+    pub object_key: String,
+    pub upload_id: String,
+    pub part_size: u64,
+    pub total_bytes: u64,
+    pub completed_parts_json: String,
+    pub content_hash_hex: String,
+    pub updated_at: i64,
+}
+
+pub fn load_multipart_checkpoint(
+    conn: &Connection,
+    object_key: &str,
+) -> Result<Option<MultipartUploadCheckpoint>> {
+    Ok(conn
+        .query_row(
+            "SELECT object_key, upload_id, part_size, total_bytes,
+                    completed_parts_json, content_hash_hex, updated_at
+             FROM replica_multipart_uploads WHERE object_key = ?1",
+            params![object_key],
+            |r| {
+                Ok(MultipartUploadCheckpoint {
+                    object_key: r.get(0)?,
+                    upload_id: r.get(1)?,
+                    part_size: r.get::<_, i64>(2)? as u64,
+                    total_bytes: r.get::<_, i64>(3)? as u64,
+                    completed_parts_json: r.get(4)?,
+                    content_hash_hex: r.get(5)?,
+                    updated_at: r.get(6)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+pub fn save_multipart_checkpoint(
+    conn: &Connection,
+    cp: &MultipartUploadCheckpoint,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO replica_multipart_uploads (
+            object_key, upload_id, part_size, total_bytes,
+            completed_parts_json, content_hash_hex, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(object_key) DO UPDATE SET
+            upload_id = excluded.upload_id,
+            part_size = excluded.part_size,
+            total_bytes = excluded.total_bytes,
+            completed_parts_json = excluded.completed_parts_json,
+            content_hash_hex = excluded.content_hash_hex,
+            updated_at = excluded.updated_at",
+        params![
+            cp.object_key,
+            cp.upload_id,
+            cp.part_size as i64,
+            cp.total_bytes as i64,
+            cp.completed_parts_json,
+            cp.content_hash_hex,
+            cp.updated_at,
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn delete_multipart_checkpoint(conn: &Connection, object_key: &str) -> Result<()> {
+    conn.execute(
+        "DELETE FROM replica_multipart_uploads WHERE object_key = ?1",
+        params![object_key],
+    )?;
+    Ok(())
 }
 
 pub fn get_snapshot(conn: &Connection, snap_id: &str) -> Result<SnapshotRecord> {

@@ -53,6 +53,12 @@ pub enum SsvError {
 
     #[error("Job cancelled: {0}")]
     Cancelled(String),
+
+    #[error("Remote replica error: {0}")]
+    Remote(String),
+
+    #[error("Optional feature required: {0}")]
+    FeatureRequired(String),
 }
 
 pub type Result<T> = std::result::Result<T, SsvError>;

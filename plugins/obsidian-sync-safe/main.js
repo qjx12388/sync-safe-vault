@@ -2,8 +2,10 @@
 
 const { Notice, Plugin } = require("obsidian");
 
+const PLUGIN_VERSION = "0.5.0";
 const HEARTBEAT_PATH = ".obsidian/ssv-heartbeat.json";
 const CONFLICTS_DIR = ".ssv-conflicts";
+const CONFLICTS_DEEP_LINK = "sync-safe-vault://conflicts";
 const HEARTBEAT_INTERVAL_MS = 30000;
 
 class SyncSafeVaultPlugin extends Plugin {
@@ -19,6 +21,10 @@ class SyncSafeVaultPlugin extends Plugin {
       "SyncSafeVault local heartbeat & conflict monitor (zero network)"
     );
     this.statusBarEl.addEventListener("click", () => {
+      if (this.conflictCount > 0) {
+        this.openConflictsApp();
+        return;
+      }
       const hb = this.lastHeartbeatIso || "pending";
       new Notice(
         `SyncSafeVault — Conflicts: ${this.conflictCount} | Last heartbeat: ${hb}`
@@ -51,12 +57,33 @@ class SyncSafeVaultPlugin extends Plugin {
       },
     });
 
+    this.addCommand({
+      id: "ssv-open-conflicts",
+      name: "Open SyncSafeVault conflict quarantine",
+      callback: () => {
+        this.openConflictsApp();
+      },
+    });
+
     await this.tick();
     this.registerInterval(
       window.setInterval(() => {
         void this.tick();
       }, HEARTBEAT_INTERVAL_MS)
     );
+  }
+
+  openConflictsApp() {
+    try {
+      window.open(CONFLICTS_DEEP_LINK);
+      new Notice(
+        `SyncSafeVault: opening conflict quarantine (${this.conflictCount} open)`
+      );
+    } catch (_err) {
+      new Notice(
+        `SyncSafeVault: ${this.conflictCount} conflict(s) in ${CONFLICTS_DIR}/ — launch SyncSafeVault to review`
+      );
+    }
   }
 
   async tick() {
@@ -87,7 +114,7 @@ class SyncSafeVaultPlugin extends Plugin {
       const activeFile = this.app.workspace.getActiveFile();
       const payload = {
         plugin: "obsidian-sync-safe",
-        version: "0.2.0",
+        version: PLUGIN_VERSION,
         ts: Math.floor(now.getTime() / 1000),
         iso,
         vault_name: this.app.vault.getName(),
@@ -109,10 +136,12 @@ class SyncSafeVaultPlugin extends Plugin {
       return;
     }
     if (this.conflictCount > 0) {
-      this.statusBarEl.setText(`SSV: ${this.conflictCount} conflict${this.conflictCount === 1 ? "" : "s"}`);
+      this.statusBarEl.setText(
+        `SSV: ${this.conflictCount} conflict${this.conflictCount === 1 ? "" : "s"}`
+      );
       this.statusBarEl.setAttr(
         "title",
-        `Unresolved conflicts in ${CONFLICTS_DIR}/ — last heartbeat ${this.lastHeartbeatIso || "pending"}`
+        `Unresolved conflicts in ${CONFLICTS_DIR}/ — click to open ${CONFLICTS_DEEP_LINK}`
       );
     } else {
       this.statusBarEl.setText("SSV: OK");

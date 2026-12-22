@@ -1,5 +1,5 @@
 cask "sync-safe-vault" do
-  version "0.3.0"
+  version "0.5.0"
 
   on_arm do
     sha256 :no_check # Replace with SHA-256 from v0.3.0 SHA256SUMS.txt at release cut

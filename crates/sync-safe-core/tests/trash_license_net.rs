@@ -5,7 +5,8 @@ use sync_safe_core::config::StorePaths;
 use sync_safe_core::db::open_store_db;
 use sync_safe_core::ipc_types::{RestorePreviewSpec, TrashQueryFilter};
 use sync_safe_core::license::{
-    free_status, sign_license_token, verify_license_token_with_key, LicensePayload,
+    free_status, sign_license_token, verify_license_token, verify_license_token_with_key,
+    LicensePayload, EMBEDDED_KEY_EPOCH, EMBEDDED_PUBLIC_KEY_BYTES,
 };
 use sync_safe_core::restore::{execute_restore_job, preview_restore};
 use sync_safe_core::trash::{
@@ -128,6 +129,8 @@ fn offline_ed25519_license_and_free_read_restore() {
         holder: "Alice Local".into(),
         tier: "personal_lifetime".into(),
         issued_at: "2026-12-22".into(),
+        key_epoch: Some(EMBEDDED_KEY_EPOCH),
+        edition: Some("lifetime-pro".into()),
     };
     let token = sign_license_token(&payload, &sk).unwrap();
     let status = verify_license_token_with_key(&token, &vk).unwrap();
@@ -140,11 +143,55 @@ fn offline_ed25519_license_and_free_read_restore() {
     let tampered = format!("{token}x");
     assert!(verify_license_token_with_key(&tampered, &vk).is_err());
 
+    // v0.5 key rotation check: embedded key MUST NOT be RFC 8032 test vector #1,
+    // and any token signed with the retired RFC 8032 test vector #1 private seed MUST be rejected.
+    let rfc8032_vec1_pub: [u8; 32] = [
+        0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7, 0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64, 0x07,
+        0x3a, 0x0e, 0xe1, 0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25, 0xaf, 0x02, 0x1a, 0x68, 0xf7, 0x07,
+        0x51, 0x1a,
+    ];
+    assert_ne!(EMBEDDED_PUBLIC_KEY_BYTES, rfc8032_vec1_pub);
+    assert!(EMBEDDED_KEY_EPOCH >= 2);
+    let rfc8032_vec1_seed: [u8; 32] = [
+        0x9d, 0x61, 0xb1, 0x9d, 0xef, 0xfd, 0x5a, 0x60, 0xba, 0x84, 0x4a, 0xf4, 0x92, 0xec, 0x2c,
+        0xc4, 0x44, 0x49, 0xc5, 0x69, 0x7b, 0x32, 0x69, 0x19, 0x70, 0x3b, 0xac, 0x03, 0x1c, 0xae,
+        0x7f, 0x60,
+    ];
+    let old_sk = SigningKey::from_bytes(&rfc8032_vec1_seed);
+    assert_eq!(old_sk.verifying_key().to_bytes(), rfc8032_vec1_pub);
+    let old_token = sign_license_token(&payload, &old_sk).unwrap();
+    assert!(
+        verify_license_token(&old_token).is_err(),
+        "retired RFC 8032 test vector #1 token MUST be rejected by v0.5 embedded key"
+    );
+
     // Free/downgraded tier keeps read & restore permanently unlocked.
     let free = free_status();
     assert!(!free.active);
     assert!(free.read_restore_unlocked);
     assert_eq!(free.max_watched_roots, Some(1));
+}
+
+#[test]
+fn default_build_rejects_remote_replica_with_feature_hint() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store_paths = StorePaths::from_root(tmp.path().join("store"));
+    let conn = open_store_db(&store_paths).unwrap();
+    for kind in ["s3", "r2", "webdav"] {
+        let err = sync_safe_core::replica::configure_local_replica(
+            &conn,
+            &store_paths,
+            kind,
+            tmp.path(),
+            "pw",
+        )
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("s3-replica"),
+            "expected s3-replica feature hint for {kind}, got: {msg}"
+        );
+    }
 }
 
 #[test]
@@ -155,10 +202,15 @@ fn zero_outbound_network_code_invariant() {
         manifest_dir.join("../ssvd/src"),
         manifest_dir.join("../ssv/src"),
     ];
+    let excluded_remote_dir = manifest_dir.join("src/replica_remote");
     let banned = ["TcpStream", "UdpSocket", "reqwest", "hyper::", "ureq"];
     for dir in src_dirs {
         for entry in walkdir::WalkDir::new(dir) {
             let e = entry.unwrap();
+            // Only the opt-in #[cfg(feature = "s3-replica")] module may import HTTP clients.
+            if e.path().starts_with(&excluded_remote_dir) {
+                continue;
+            }
             if e.path().extension().and_then(|s| s.to_str()) != Some("rs") {
                 continue;
             }

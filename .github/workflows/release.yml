@@ -38,9 +38,10 @@ jobs:
           npm run check-i18n
           npm run build
 
-      - name: Build release binaries
+      - name: Build release binaries (default + opt-in s3-replica)
         run: |
           cargo build --release --workspace --target ${{ matrix.target }}
+          cargo build --release -p ssv -p ssvd --features s3-replica --target ${{ matrix.target }}
           cargo build --release --manifest-path apps/tray-ui/src-tauri/Cargo.toml --target ${{ matrix.target }}
 
       - name: Assemble & sign macOS DMG (optional Developer ID + notarytool)
@@ -51,7 +52,7 @@ jobs:
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then VERSION="0.3.0"; fi
+          if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then VERSION="0.5.0"; fi
           OUT_DMG="dist-release/SyncSafeVault-${VERSION}-${{ matrix.arch }}.dmg"
           mkdir -p dist-release
           ./scripts/build-macos-dmg.sh \
@@ -111,7 +112,7 @@ jobs:
           cargo build --release --workspace --target ${{ matrix.target }}
           cargo build --release --manifest-path apps/tray-ui/src-tauri/Cargo.toml --target ${{ matrix.target }}
           New-Item -ItemType Directory -Force dist-release | Out-Null
-          $ver = if ($env:GITHUB_REF_NAME -match '^v(.+)$') { $matches[1] } else { "0.3.0" }
+          $ver = if ($env:GITHUB_REF_NAME -match '^v(.+)$') { $matches[1] } else { "0.5.0" }
           Compress-Archive -Force `
             -Path "target/${{ matrix.target }}/release/ssv.exe", "target/${{ matrix.target }}/release/ssvd.exe" `
             -DestinationPath "dist-release/ssv-${ver}-${{ matrix.arch }}.zip"
@@ -147,9 +148,54 @@ jobs:
           name: windows-${{ matrix.arch }}
           path: dist-release/*
 
+  build-linux:
+    name: Linux x64 (.deb / .rpm / AppImage + systemd)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Linux tray & packaging deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf rpm
+
+      - name: Build UI & verify i18n parity
+        working-directory: apps/tray-ui
+        run: |
+          npm ci
+          npm run check-i18n
+          npm run build
+
+      - name: Build default & s3-replica release binaries
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then VERSION="0.5.0"; fi
+          cargo build --release --workspace
+          cargo build --release --manifest-path apps/tray-ui/src-tauri/Cargo.toml
+          mkdir -p dist-release
+          tar -czf "dist-release/ssv-${VERSION}-linux-x86_64.tar.gz" \
+            -C target/release ssv ssvd \
+            -C ../../packaging/linux ssvd.service sync-safe-vault.desktop
+          cargo build --release -p ssv -p ssvd --features s3-replica
+          tar -czf "dist-release/ssv-${VERSION}-linux-x86_64-cloud-replica.tar.gz" \
+            -C target/release ssv ssvd \
+            -C ../../packaging/linux ssvd.service sync-safe-vault.desktop
+          cp apps/tray-ui/src-tauri/target/release/sync-safe-vault-tray \
+            "dist-release/SyncSafeVault-${VERSION}-linux-x86_64"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x64
+          path: dist-release/*
+
   publish:
     name: Checksums, SBOM & GitHub Release
-    needs: [build-macos, build-windows]
+    needs: [build-macos, build-windows, build-linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

@@ -204,6 +204,22 @@ export interface LicenseStatus {
   max_watched_roots: number | null;
 }
 
+export interface ReplicaStatus {
+  configured: boolean;
+  backend: string | null;
+  target_path: string | null;
+  key_present: boolean;
+  last_push_at: number | null;
+  last_verify_at: number | null;
+  last_verify_ok: boolean | null;
+  encryption: string;
+  endpoint?: string | null;
+  bucket?: string | null;
+  region?: string | null;
+  prefix?: string | null;
+  remote_feature_enabled?: boolean;
+}
+
 export interface DashboardState {
   health: WatchHealth[];
   open_alerts: number;
@@ -347,6 +363,10 @@ export const ipc = {
 
   license_activate(args: { key: string }): Promise<LicenseStatus> {
     return call<LicenseStatus>("license_activate", args);
+  },
+
+  replica_status(): Promise<ReplicaStatus> {
+    return call<ReplicaStatus>("replica_status");
   },
 
   set_locale(args: { locale: string }): Promise<boolean> {

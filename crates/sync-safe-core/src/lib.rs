@@ -11,6 +11,8 @@ pub mod ipc_types;
 pub mod license;
 pub mod recipes;
 pub mod replica;
+#[cfg(feature = "s3-replica")]
+pub mod replica_remote;
 pub mod restore;
 pub mod snapshot;
 pub mod trash;

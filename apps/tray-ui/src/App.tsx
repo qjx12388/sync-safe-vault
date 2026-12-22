@@ -12,6 +12,7 @@ import {
   type AlertRecord,
   type DashboardState,
   type DoctorReport,
+  type ReplicaStatus,
   type WatchHealth,
 } from "./ipc";
 import { BulkRestoreWindow } from "./components/BulkRestoreWindow";
@@ -38,6 +39,7 @@ export function App() {
   const [doctorLoading, setDoctorLoading] = useState(false);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [replicaStatus, setReplicaStatus] = useState<ReplicaStatus | null>(null);
   const [newPath, setNewPath] = useState("");
   const [newProfile, setNewProfile] = useState("obsidian");
   const [newHeartbeat, setNewHeartbeat] = useState("");
@@ -52,12 +54,14 @@ export function App() {
 
   const refreshState = useCallback(async (isInitial = false) => {
     try {
-      const [dash, alertList] = await Promise.all([
+      const [dash, alertList, rep] = await Promise.all([
         ipc.get_dashboard_state(),
         ipc.list_alerts({ openOnly: true }),
+        ipc.replica_status().catch(() => null),
       ]);
       setDashboard(dash);
       setAlerts(alertList);
+      setReplicaStatus(rep);
       if (isInitial) {
         const norm = normalizeLocale(dash.locale);
         setLocale(norm);
@@ -516,6 +520,62 @@ export function App() {
                 </div>
                 <div style={{ fontSize: "10.5px", color: "var(--text-muted)" }}>
                   {t(locale, "settings.licenseHint")}
+                </div>
+                {!dashboard.license.active && (
+                  <div
+                    style={{
+                      marginTop: "4px",
+                      padding: "8px 9px",
+                      borderRadius: "var(--radius-sm)",
+                      border: "1px solid var(--border)",
+                      background: "var(--bg-panel)",
+                      fontSize: "11px",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "3px",
+                    }}
+                  >
+                    <strong style={{ fontSize: "11.5px" }}>{t(locale, "settings.upgradeTitle")}</strong>
+                    <span style={{ color: "var(--text-secondary)" }}>{t(locale, "settings.upgradeDesc")}</span>
+                    <span style={{ color: "var(--text-muted)" }}>{t(locale, "settings.upgradeFreeForever")}</span>
+                  </div>
+                )}
+              </div>
+
+              <div
+                style={{
+                  padding: "10px",
+                  borderRadius: "var(--radius-md)",
+                  border: "1px solid var(--border)",
+                  background: "var(--bg-subtle)",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "6px",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                  <span class="section-title">{t(locale, "settings.replicaSection")}</span>
+                  <span
+                    class={`pill pill-mini ${replicaStatus?.remote_feature_enabled ? "pill-ok" : "pill-neutral"}`}
+                  >
+                    {replicaStatus?.remote_feature_enabled
+                      ? t(locale, "settings.replicaFeatureOn")
+                      : t(locale, "settings.replicaFeatureOff")}
+                  </span>
+                </div>
+                <div style={{ fontSize: "11.5px", color: "var(--text-secondary)" }}>
+                  {replicaStatus?.configured
+                    ? t(locale, "settings.replicaConfigured", {
+                        backend: replicaStatus.backend ?? "local_dir",
+                        target: replicaStatus.target_path ?? "",
+                      })
+                    : t(locale, "settings.replicaNotConfigured")}
+                </div>
+                <div style={{ fontSize: "10.5px", color: "var(--text-muted)" }}>
+                  {t(locale, "settings.replicaOptInNote")}
+                </div>
+                <div class="mono" style={{ fontSize: "10px", color: "var(--text-muted)" }}>
+                  {t(locale, "settings.replicaCliHint")}
                 </div>
               </div>
 

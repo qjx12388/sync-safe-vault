@@ -13,11 +13,12 @@ use sync_safe_core::health::{get_all_health, SystemProbeEnv};
 use sync_safe_core::ipc_transport::{active_ipc_transport, send_rpc_request};
 use sync_safe_core::ipc_types::{
     AlertRecord, ConflictDiff, ConflictMergePreview, ConflictRecord, DashboardState, DoctorReport,
-    LicenseStatus, RestoreJobStatus, RestorePreviewSpec, RestorePreviewSummary, SnapshotRecord,
-    TrashCursor, TrashQueryFilter, TrashQueryResponse, TrashScanResult, WatchAddRequest,
-    WatchHealth, WatchedRoot,
+    LicenseStatus, ReplicaStatus, RestoreJobStatus, RestorePreviewSpec, RestorePreviewSummary,
+    SnapshotRecord, TrashCursor, TrashQueryFilter, TrashQueryResponse, TrashScanResult,
+    WatchAddRequest, WatchHealth, WatchedRoot,
 };
 use sync_safe_core::license::{activate_license, load_license_status};
+use sync_safe_core::replica::get_replica_status;
 use sync_safe_core::restore::{
     cancel_restore_job, execute_restore_job, pause_restore_job, preview_restore,
 };
@@ -492,6 +493,17 @@ fn open_fda_settings() -> Result<bool, String> {
 }
 
 #[tauri::command]
+fn replica_status(state: State<'_, Arc<AppState>>) -> Result<ReplicaStatus, String> {
+    if let Some(res) =
+        try_daemon_rpc::<ReplicaStatus>(&state.paths, "replica.status", serde_json::json!({}))
+    {
+        return res;
+    }
+    let conn = open_store_db(&state.paths).map_err(|e| e.to_string())?;
+    get_replica_status(&conn, &state.paths).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn license_status(state: State<'_, Arc<AppState>>) -> Result<LicenseStatus, String> {
     if let Some(res) =
         try_daemon_rpc::<LicenseStatus>(&state.paths, "license.status", serde_json::json!({}))
@@ -649,6 +661,7 @@ fn main() {
             open_fda_settings,
             license_status,
             license_activate,
+            replica_status,
             set_locale,
             set_onboarding_done,
             set_paused,

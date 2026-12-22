@@ -43,25 +43,41 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+
+      - name: Verify Linux tray binary & systemd/desktop files (ubuntu only)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f packaging/linux/ssvd.service
+          test -f packaging/linux/sync-safe-vault.desktop
 
       - name: Run full workspace tests (0 ignored)
         run: cargo test --workspace -- --nocapture
 
-      - name: Zero HTTP/TLS dependency gate (sync-safe-core)
+      - name: Zero HTTP/TLS dependency gate (default & --no-default-features)
         shell: bash
         run: |
           set -euo pipefail
-          TREE=$(cargo tree -p sync-safe-core -e normal)
-          echo "$TREE"
-          if echo "$TREE" | grep -E '\b(reqwest|hyper|rustls|openssl|native-tls|curl|ureq|h2|http)\b'; then
-            echo "::error::Forbidden HTTP/TLS dependency detected in sync-safe-core!"
-            exit 1
-          fi
-          echo "OK: zero HTTP/TLS dependencies in default sync-safe-core"
+          for FLAGS in "" "--no-default-features"; do
+            TREE=$(cargo tree -p sync-safe-core $FLAGS -e normal)
+            echo "=== cargo tree -p sync-safe-core $FLAGS -e normal ==="
+            echo "$TREE"
+            if echo "$TREE" | grep -E '\b(reqwest|hyper|rustls|openssl|native-tls|curl|ureq|h2|http)\b'; then
+              echo "::error::Forbidden HTTP/TLS dependency detected in sync-safe-core ($FLAGS)!"
+              exit 1
+            fi
+          done
+          echo "OK: zero HTTP/TLS dependencies in default and --no-default-features sync-safe-core"
 
-      - name: Verify release binaries compile
-        run: cargo build --release --workspace
+      - name: Opt-in s3-replica feature tests (S3/R2/WebDAV/multipart/credential-hygiene)
+        run: cargo test --workspace --features s3-replica -- --nocapture
+
+      - name: Verify release binaries compile (default + opt-in s3-replica)
+        run: |
+          cargo build --release --workspace
+          cargo build --release -p ssv -p ssvd --features s3-replica
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4

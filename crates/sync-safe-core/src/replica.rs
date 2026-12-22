@@ -1,6 +1,6 @@
 use crate::chunk_store::ChunkStore;
-use crate::config::{atomic_write_bytes, hex_decode_32, hex_encode, now_ns, StorePaths};
-use crate::db::{get_meta, list_snapshots, list_watched_roots, set_meta};
+use crate::config::{atomic_write_bytes, hex_decode_32, hex_encode, now_ns, sync_parent_dir, StorePaths};
+use crate::db::{get_meta, list_snapshots_all_paginated, list_watched_roots, set_meta};
 use crate::error::{Result, SsvError};
 use crate::ipc_types::{
     ReplicaConfig, ReplicaPullReport, ReplicaPushReport, ReplicaStatus, ReplicaVerifyReport,
@@ -14,7 +14,8 @@ use rand::RngCore;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::fs;
+use std::fs::{self, File};
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use walkdir::WalkDir;
 
@@ -26,6 +27,17 @@ pub const REPLICA_CONFIG_META_KEY: &str = "replica.config";
 pub const REPLICA_MANIFEST_KEY: &str = "manifests/latest.ssve";
 pub const REPLICA_SALT_KEY: &str = "replica.salt";
 pub const KDF_ROUNDS: usize = 20_000;
+/// S3-compatible minimum multipart upload threshold and part size (5 MiB).
+pub const MULTIPART_THRESHOLD_BYTES: u64 = 5 * 1024 * 1024;
+pub const MULTIPART_PART_SIZE_BYTES: u64 = 5 * 1024 * 1024;
+pub const MANIFEST_EXPORT_PAGE_SIZE: usize = 1_000;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CompletedPart {
+    pub part_number: u32,
+    pub etag: String,
+    pub size_bytes: u64,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ReplicaChunkEntry {
@@ -166,7 +178,7 @@ pub fn remote_chunk_key(remote_id: &str) -> String {
 }
 
 /// Pluggable off-site/secondary replica storage backend (offline directory,
-/// mounted SMB/NFS/NAS share, external USB drive, or future BYO object store).
+/// mounted SMB/NFS/NAS share, external USB drive, or opt-in BYO object store).
 pub trait ReplicaBackend: Send + Sync {
     fn backend_kind(&self) -> &'static str;
     fn target_label(&self) -> String;
@@ -175,6 +187,101 @@ pub trait ReplicaBackend: Send + Sync {
     fn exists(&self, key: &str) -> Result<bool>;
     fn list_objects(&self, prefix: &str) -> Result<Vec<String>>;
     fn delete_object(&self, key: &str) -> Result<()>;
+}
+
+/// Companion streaming/multipart trait for replica backends (zero 4 MiB ceiling).
+/// Backends storing large `manifests/latest.ssve` objects stream 5 MiB parts with
+/// resumable checkpoint state in SQLite (`replica_multipart_uploads`).
+pub trait StreamingReplicaBackend: ReplicaBackend {
+    fn put_stream(&self, key: &str, reader: &mut dyn Read, total_bytes: u64) -> Result<()> {
+        let mut buf = Vec::with_capacity(total_bytes.min(1024 * 1024) as usize);
+        reader.read_to_end(&mut buf)?;
+        self.put_object(key, &buf)
+    }
+
+    fn get_stream(&self, key: &str, writer: &mut dyn Write) -> Result<u64> {
+        let data = self.get_object(key)?;
+        writer.write_all(&data)?;
+        Ok(data.len() as u64)
+    }
+
+    fn put_multipart(
+        &self,
+        conn: Option<&Connection>,
+        key: &str,
+        file_path: &Path,
+        total_bytes: u64,
+        part_size: u64,
+    ) -> Result<()> {
+        let _ = (conn, part_size);
+        let mut f = BufReader::new(File::open(file_path)?);
+        self.put_stream(key, &mut f, total_bytes)
+    }
+}
+
+struct LegacyStreamingAdapter<'a>(&'a dyn ReplicaBackend);
+
+impl ReplicaBackend for LegacyStreamingAdapter<'_> {
+    fn backend_kind(&self) -> &'static str {
+        self.0.backend_kind()
+    }
+    fn target_label(&self) -> String {
+        self.0.target_label()
+    }
+    fn put_object(&self, key: &str, data: &[u8]) -> Result<()> {
+        self.0.put_object(key, data)
+    }
+    fn get_object(&self, key: &str) -> Result<Vec<u8>> {
+        self.0.get_object(key)
+    }
+    fn exists(&self, key: &str) -> Result<bool> {
+        self.0.exists(key)
+    }
+    fn list_objects(&self, prefix: &str) -> Result<Vec<String>> {
+        self.0.list_objects(prefix)
+    }
+    fn delete_object(&self, key: &str) -> Result<()> {
+        self.0.delete_object(key)
+    }
+}
+
+impl StreamingReplicaBackend for LegacyStreamingAdapter<'_> {}
+
+impl StreamingReplicaBackend for LocalDirBackend {
+    fn put_stream(&self, key: &str, reader: &mut dyn Read, _total_bytes: u64) -> Result<()> {
+        let target = self.resolve_key(key)?;
+        let parent = target
+            .parent()
+            .ok_or_else(|| SsvError::InvalidInput("target path has no parent directory".into()))?;
+        fs::create_dir_all(parent)?;
+        let tmp_path = parent.join(format!(
+            ".tmp-{}-{}",
+            target
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("obj"),
+            uuid::Uuid::new_v4().simple()
+        ));
+        {
+            let f = File::create(&tmp_path)?;
+            let mut writer = BufWriter::new(f);
+            std::io::copy(reader, &mut writer)?;
+            writer.flush()?;
+            writer.get_ref().sync_all()?;
+        }
+        fs::rename(&tmp_path, &target)?;
+        sync_parent_dir(parent);
+        Ok(())
+    }
+
+    fn get_stream(&self, key: &str, writer: &mut dyn Write) -> Result<u64> {
+        let path = self.resolve_key(key)?;
+        if !path.exists() {
+            return Err(SsvError::NotFound(format!("replica object '{key}'")));
+        }
+        let mut reader = BufReader::new(File::open(&path)?);
+        Ok(std::io::copy(&mut reader, writer)?)
+    }
 }
 
 /// Local / NAS / External-Drive directory backend with atomic write (`tmp + fsync + rename`)
@@ -322,9 +429,14 @@ pub fn configure_local_replica(
     passphrase: &str,
 ) -> Result<ReplicaConfig> {
     let normalized_kind = backend_kind.replace('-', "_");
-    if normalized_kind != "local_dir" {
+    if matches!(normalized_kind.as_str(), "s3" | "r2" | "webdav") {
+        return Err(SsvError::FeatureRequired(format!(
+            "remote replica backend '{backend_kind}' requires building with --features s3-replica (default build is zero-network)"
+        )));
+    }
+    if normalized_kind != "local_dir" && normalized_kind != "local" {
         return Err(SsvError::InvalidInput(format!(
-            "unsupported replica backend '{backend_kind}': expected local-dir"
+            "unsupported replica backend '{backend_kind}': expected local|local-dir|s3|r2|webdav"
         )));
     }
     if passphrase.is_empty() {
@@ -365,6 +477,12 @@ pub fn configure_local_replica(
         last_push_at: None,
         last_verify_at: None,
         last_verify_ok: None,
+        endpoint: None,
+        bucket: None,
+        region: None,
+        prefix: None,
+        path_style: false,
+        credential_ref: None,
     };
     save_replica_config(conn, &cfg)?;
     Ok(cfg)
@@ -393,6 +511,7 @@ pub fn resolve_replica_keys(
 
 pub fn get_replica_status(conn: &Connection, paths: &StorePaths) -> Result<ReplicaStatus> {
     let key_present = paths.replica_key_file.exists();
+    let remote_feature_enabled = cfg!(feature = "s3-replica");
     match load_replica_config(conn)? {
         Some(cfg) => Ok(ReplicaStatus {
             configured: true,
@@ -403,6 +522,11 @@ pub fn get_replica_status(conn: &Connection, paths: &StorePaths) -> Result<Repli
             last_verify_at: cfg.last_verify_at,
             last_verify_ok: cfg.last_verify_ok,
             encryption: "XChaCha20-Poly1305 (SSVE v1, BLAKE3 KDF, chunk-hash AAD)".to_string(),
+            endpoint: cfg.endpoint,
+            bucket: cfg.bucket,
+            region: cfg.region,
+            prefix: cfg.prefix,
+            remote_feature_enabled,
         }),
         None => Ok(ReplicaStatus {
             configured: false,
@@ -413,117 +537,230 @@ pub fn get_replica_status(conn: &Connection, paths: &StorePaths) -> Result<Repli
             last_verify_at: None,
             last_verify_ok: None,
             encryption: "XChaCha20-Poly1305 (SSVE v1, BLAKE3 KDF, chunk-hash AAD)".to_string(),
+            endpoint: None,
+            bucket: None,
+            region: None,
+            prefix: None,
+            remote_feature_enabled,
         }),
     }
 }
 
+struct TempFileGuard(PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn new_temp_replica_path(label: &str) -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "ssv-replica-{label}-{}.tmp",
+        uuid::Uuid::new_v4().simple()
+    ))
+}
+
 /// Pushes all snapshots, file metadata, and chunks encrypted client-side into `backend`.
 /// Incremental: skips chunks whose keyed encrypted object already exists remotely.
+/// Uses paginated keyset export (fixing the former 100,000 snapshot cap).
 pub fn push_replica(
     conn: &Connection,
     store: &ChunkStore,
     backend: &dyn ReplicaBackend,
     keys: &ReplicaKeys,
 ) -> Result<ReplicaPushReport> {
+    let adapter = LegacyStreamingAdapter(backend);
+    push_replica_streaming(conn, store, &adapter, keys)
+}
+
+/// Streaming/multipart variant of `push_replica()` with paginated manifest export
+/// (zero 100,000 snapshot cap) and S3-compliant 5 MiB multipart upload for manifests
+/// larger than `MULTIPART_THRESHOLD_BYTES`.
+pub fn push_replica_streaming(
+    conn: &Connection,
+    store: &ChunkStore,
+    backend: &dyn StreamingReplicaBackend,
+    keys: &ReplicaKeys,
+) -> Result<ReplicaPushReport> {
     let roots = list_watched_roots(conn)?;
-    let snapshots = list_snapshots(conn, None, 100_000)?;
+    let snapshots = list_snapshots_all_paginated(conn, MANIFEST_EXPORT_PAGE_SIZE)?;
 
-    let mut chunk_stmt = conn.prepare(
-        "SELECT hash, codec, raw_len, stored_len FROM chunks ORDER BY hash ASC",
-    )?;
-    let chunk_rows = chunk_stmt.query_map([], |r| {
-        Ok((
-            r.get::<_, Vec<u8>>(0)?,
-            r.get::<_, i64>(1)?,
-            r.get::<_, i64>(2)?,
-            r.get::<_, i64>(3)?,
-        ))
-    })?;
+    // Write manifest JSON incrementally to a temp file so chunk & file-entry scans
+    // are strictly paginated without holding unbounded vectors in RAM.
+    let manifest_plain_path = new_temp_replica_path("manifest-plain");
+    let _plain_guard = TempFileGuard(manifest_plain_path.clone());
+    let mut writer = BufWriter::new(File::create(&manifest_plain_path)?);
 
-    let mut manifest_chunks = Vec::new();
+    let exported_at_ns = now_ns();
+    writer.write_all(b"{\"version\":1,\"exported_at_ns\":")?;
+    writer.write_all(exported_at_ns.to_string().as_bytes())?;
+    writer.write_all(b",\"roots\":")?;
+    serde_json::to_writer(&mut writer, &roots)?;
+    writer.write_all(b",\"snapshots\":")?;
+    serde_json::to_writer(&mut writer, &snapshots)?;
+    writer.write_all(b",\"chunks\":[")?;
+
     let mut chunks_uploaded = 0usize;
     let mut chunks_skipped = 0usize;
     let mut bytes_uploaded = 0u64;
+    let mut first_chunk = true;
+    let mut last_chunk_hash: Option<Vec<u8>> = None;
 
-    for row in chunk_rows {
-        let (hash_vec, codec, raw_len, stored_len) = row?;
-        if hash_vec.len() != 32 {
-            continue;
+    loop {
+        let batch: Vec<(Vec<u8>, i64, i64, i64)> = match last_chunk_hash {
+            None => {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT hash, codec, raw_len, stored_len FROM chunks
+                     ORDER BY hash ASC LIMIT ?1",
+                )?;
+                let rows = stmt.query_map(params![MANIFEST_EXPORT_PAGE_SIZE as i64], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })?;
+                rows.collect::<std::result::Result<Vec<_>, _>>()?
+            }
+            Some(ref prev) => {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT hash, codec, raw_len, stored_len FROM chunks
+                     WHERE hash > ?1 ORDER BY hash ASC LIMIT ?2",
+                )?;
+                let rows = stmt.query_map(params![prev, MANIFEST_EXPORT_PAGE_SIZE as i64], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })?;
+                rows.collect::<std::result::Result<Vec<_>, _>>()?
+            }
+        };
+        let fetched = batch.len();
+        if let Some((last_h, _, _, _)) = batch.last() {
+            last_chunk_hash = Some(last_h.clone());
         }
-        let mut hash = [0u8; 32];
-        hash.copy_from_slice(&hash_vec);
-        let remote_id = derive_remote_chunk_id(&keys.id_key, &hash);
-        let rkey = remote_chunk_key(&remote_id);
 
-        if backend.exists(&rkey)? {
-            chunks_skipped += 1;
-        } else {
-            let ssvc_bytes = store.read_encoded_chunk(&hash)?;
-            let envelope = encrypt_envelope(&keys.chunk_key, &hash, &ssvc_bytes)?;
-            bytes_uploaded = bytes_uploaded.saturating_add(envelope.len() as u64);
-            backend.put_object(&rkey, &envelope)?;
-            chunks_uploaded += 1;
+        for (hash_vec, codec, raw_len, stored_len) in batch {
+            if hash_vec.len() != 32 {
+                continue;
+            }
+            let mut hash = [0u8; 32];
+            hash.copy_from_slice(&hash_vec);
+            let remote_id = derive_remote_chunk_id(&keys.id_key, &hash);
+            let rkey = remote_chunk_key(&remote_id);
+
+            if backend.exists(&rkey)? {
+                chunks_skipped += 1;
+            } else {
+                let ssvc_bytes = store.read_encoded_chunk(&hash)?;
+                let envelope = encrypt_envelope(&keys.chunk_key, &hash, &ssvc_bytes)?;
+                bytes_uploaded = bytes_uploaded.saturating_add(envelope.len() as u64);
+                backend.put_object(&rkey, &envelope)?;
+                chunks_uploaded += 1;
+            }
+
+            let entry = ReplicaChunkEntry {
+                hash_hex: hex_encode(&hash),
+                remote_id,
+                codec: codec as u8,
+                raw_len: raw_len as u32,
+                stored_len: stored_len as u64,
+            };
+            if !first_chunk {
+                writer.write_all(b",")?;
+            }
+            first_chunk = false;
+            serde_json::to_writer(&mut writer, &entry)?;
         }
 
-        manifest_chunks.push(ReplicaChunkEntry {
-            hash_hex: hex_encode(&hash),
-            remote_id,
-            codec: codec as u8,
-            raw_len: raw_len as u32,
-            stored_len: stored_len as u64,
-        });
+        if fetched < MANIFEST_EXPORT_PAGE_SIZE {
+            break;
+        }
     }
 
-    let mut entry_stmt = conn.prepare(
-        "SELECT id, snapshot_id, rel_path, size_bytes, mtime_ns, file_blake3, is_deleted
-         FROM file_entries ORDER BY snapshot_id ASC, rel_path ASC",
-    )?;
-    let mut fc_stmt = conn.prepare(
+    writer.write_all(b"],\"file_entries\":[")?;
+
+    let mut files_synced = 0usize;
+    let mut first_entry = true;
+    let mut last_entry_id: i64 = 0;
+    let mut fc_stmt = conn.prepare_cached(
         "SELECT chunk_hash FROM file_chunks WHERE entry_id = ?1 ORDER BY seq ASC",
     )?;
-    let entry_rows = entry_stmt.query_map([], |r| {
-        Ok((
-            r.get::<_, i64>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, i64>(3)?,
-            r.get::<_, i64>(4)?,
-            r.get::<_, Vec<u8>>(5)?,
-            r.get::<_, i64>(6)? != 0,
-        ))
-    })?;
-    let mut manifest_entries = Vec::new();
-    for row in entry_rows {
-        let (entry_id, snapshot_id, rel_path, size_bytes, mtime_ns, fhash, is_deleted) = row?;
-        let ch_rows = fc_stmt.query_map(params![entry_id], |r| r.get::<_, Vec<u8>>(0))?;
-        let mut chunk_hashes_hex = Vec::new();
-        for ch in ch_rows {
-            chunk_hashes_hex.push(hex_encode(&ch?));
+
+    loop {
+        let mut entry_stmt = conn.prepare_cached(
+            "SELECT id, snapshot_id, rel_path, size_bytes, mtime_ns, file_blake3, is_deleted
+             FROM file_entries WHERE id > ?1 ORDER BY id ASC LIMIT ?2",
+        )?;
+        let batch: Vec<(i64, String, String, i64, i64, Vec<u8>, bool)> = entry_stmt
+            .query_map(params![last_entry_id, MANIFEST_EXPORT_PAGE_SIZE as i64], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get::<_, i64>(6)? != 0,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let fetched = batch.len();
+        if let Some((lid, _, _, _, _, _, _)) = batch.last() {
+            last_entry_id = *lid;
         }
-        manifest_entries.push(ReplicaFileEntry {
-            snapshot_id,
-            rel_path,
-            size_bytes,
-            mtime_ns,
-            file_blake3_hex: hex_encode(&fhash),
-            is_deleted,
-            chunk_hashes_hex,
-        });
+
+        for (entry_id, snapshot_id, rel_path, size_bytes, mtime_ns, fhash, is_deleted) in batch {
+            let ch_rows = fc_stmt.query_map(params![entry_id], |r| r.get::<_, Vec<u8>>(0))?;
+            let mut chunk_hashes_hex = Vec::new();
+            for ch in ch_rows {
+                chunk_hashes_hex.push(hex_encode(&ch?));
+            }
+            let entry = ReplicaFileEntry {
+                snapshot_id,
+                rel_path,
+                size_bytes,
+                mtime_ns,
+                file_blake3_hex: hex_encode(&fhash),
+                is_deleted,
+                chunk_hashes_hex,
+            };
+            if !first_entry {
+                writer.write_all(b",")?;
+            }
+            first_entry = false;
+            serde_json::to_writer(&mut writer, &entry)?;
+            files_synced += 1;
+        }
+
+        if fetched < MANIFEST_EXPORT_PAGE_SIZE {
+            break;
+        }
     }
 
-    let manifest = ReplicaManifest {
-        version: 1,
-        exported_at_ns: now_ns(),
-        roots,
-        snapshots,
-        chunks: manifest_chunks,
-        file_entries: manifest_entries,
-    };
-    let manifest_plain = serde_json::to_vec(&manifest)?;
+    writer.write_all(b"]}")?;
+    writer.flush()?;
+    drop(writer);
+    drop(fc_stmt);
+
+    let manifest_plain = fs::read(&manifest_plain_path)?;
     let m_aad = manifest_aad();
     let manifest_env = encrypt_envelope(&keys.manifest_key, &m_aad, &manifest_plain)?;
-    bytes_uploaded = bytes_uploaded.saturating_add(manifest_env.len() as u64);
-    backend.put_object(REPLICA_MANIFEST_KEY, &manifest_env)?;
+    drop(manifest_plain);
+
+    let env_len = manifest_env.len() as u64;
+    bytes_uploaded = bytes_uploaded.saturating_add(env_len);
+    if env_len > MULTIPART_THRESHOLD_BYTES {
+        let env_path = new_temp_replica_path("manifest-ssve");
+        let _env_guard = TempFileGuard(env_path.clone());
+        fs::write(&env_path, &manifest_env)?;
+        drop(manifest_env);
+        backend.put_multipart(
+            Some(conn),
+            REPLICA_MANIFEST_KEY,
+            &env_path,
+            env_len,
+            MULTIPART_PART_SIZE_BYTES,
+        )?;
+    } else {
+        let mut cursor = std::io::Cursor::new(&manifest_env);
+        backend.put_stream(REPLICA_MANIFEST_KEY, &mut cursor, env_len)?;
+    }
 
     if let Some(mut cfg) = load_replica_config(conn)? {
         cfg.last_push_at = Some(now_ns());
@@ -536,8 +773,8 @@ pub fn push_replica(
         chunks_uploaded,
         chunks_skipped,
         bytes_uploaded,
-        snapshots_synced: manifest.snapshots.len(),
-        files_synced: manifest.file_entries.len(),
+        snapshots_synced: snapshots.len(),
+        files_synced,
     })
 }
 
@@ -551,10 +788,31 @@ pub fn pull_replica(
     keys: &ReplicaKeys,
     restore_to: Option<&Path>,
 ) -> Result<ReplicaPullReport> {
-    let m_env = backend.get_object(REPLICA_MANIFEST_KEY)?;
+    let adapter = LegacyStreamingAdapter(backend);
+    pull_replica_streaming(conn, store, &adapter, keys, restore_to)
+}
+
+/// Streaming variant of `pull_replica()` downloading the manifest via `get_stream`.
+pub fn pull_replica_streaming(
+    conn: &Connection,
+    store: &ChunkStore,
+    backend: &dyn StreamingReplicaBackend,
+    keys: &ReplicaKeys,
+    restore_to: Option<&Path>,
+) -> Result<ReplicaPullReport> {
+    let env_path = new_temp_replica_path("pull-manifest");
+    let _env_guard = TempFileGuard(env_path.clone());
+    {
+        let mut out = BufWriter::new(File::create(&env_path)?);
+        backend.get_stream(REPLICA_MANIFEST_KEY, &mut out)?;
+        out.flush()?;
+    }
+    let m_env = fs::read(&env_path)?;
     let m_aad = manifest_aad();
     let m_plain = decrypt_envelope(&keys.manifest_key, &m_aad, &m_env)?;
+    drop(m_env);
     let manifest: ReplicaManifest = serde_json::from_slice(&m_plain)?;
+    drop(m_plain);
 
     let mut chunks_downloaded = 0usize;
     let mut chunks_verified = 0usize;
@@ -733,7 +991,25 @@ pub fn verify_replica(
     backend: &dyn ReplicaBackend,
     keys: &ReplicaKeys,
 ) -> Result<ReplicaVerifyReport> {
-    let m_env = match backend.get_object(REPLICA_MANIFEST_KEY) {
+    let adapter = LegacyStreamingAdapter(backend);
+    verify_replica_streaming(conn, &adapter, keys)
+}
+
+/// Streaming variant of `verify_replica()` downloading the manifest via `get_stream`.
+pub fn verify_replica_streaming(
+    conn: Option<&Connection>,
+    backend: &dyn StreamingReplicaBackend,
+    keys: &ReplicaKeys,
+) -> Result<ReplicaVerifyReport> {
+    let env_path = new_temp_replica_path("verify-manifest");
+    let _env_guard = TempFileGuard(env_path.clone());
+    let fetch_res = (|| -> Result<Vec<u8>> {
+        let mut out = BufWriter::new(File::create(&env_path)?);
+        backend.get_stream(REPLICA_MANIFEST_KEY, &mut out)?;
+        out.flush()?;
+        Ok(fs::read(&env_path)?)
+    })();
+    let m_env = match fetch_res {
         Ok(b) => b,
         Err(e) => {
             let rep = ReplicaVerifyReport {

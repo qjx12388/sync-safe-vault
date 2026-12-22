@@ -1,9 +1,10 @@
 {
   "id": "obsidian-sync-safe",
   "name": "SyncSafeVault Companion",
-  "version": "0.2.0",
+  "version": "0.5.0",
   "minAppVersion": "1.4.0",
-  "description": "Writes .obsidian/ssv-heartbeat.json every 30s and displays unresolved .ssv-conflicts/ count in the status bar. Zero external dependencies or network requests.",
+  "description": "Writes .obsidian/ssv-heartbeat.json every 30s, displays unresolved .ssv-conflicts/ count, and opens SyncSafeVault conflict quarantine via deep link. Zero network calls or dependencies.",
   "author": "SyncSafeVault",
+  "authorUrl": "https://github.com/qjx12388/sync-safe-vault",
   "isDesktopOnly": true
 }

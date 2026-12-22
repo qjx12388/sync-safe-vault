@@ -568,6 +568,18 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       return true as T;
     case "license_status":
       return license as T;
+    case "replica_status":
+      return {
+        configured: false,
+        backend: null,
+        target_path: null,
+        key_present: false,
+        last_push_at: null,
+        last_verify_at: null,
+        last_verify_ok: null,
+        encryption: "XChaCha20-Poly1305 (SSVE v1, BLAKE3 KDF, chunk-hash AAD)",
+        remote_feature_enabled: false,
+      } as T;
     case "license_activate": {
       const key = String(args?.key ?? "").trim();
       if (!key.startsWith("SSV1.") || key.split(".").length !== 3) {

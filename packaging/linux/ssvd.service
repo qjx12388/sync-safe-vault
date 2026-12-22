@@ -1,0 +1,19 @@
+[Unit]
+Description=SyncSafeVault background snapshot & sync-health daemon (local-only, zero telemetry)
+Documentation=https://github.com/qjx12388/sync-safe-vault
+After=default.target
+
+[Service]
+Type=simple
+# Default user install path; distro packages (.deb/.rpm) may install to /usr/bin/ssvd
+ExecStart=%h/.local/bin/ssvd
+Restart=on-failure
+RestartSec=5s
+MemoryMax=128M
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

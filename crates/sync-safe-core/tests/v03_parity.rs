@@ -32,7 +32,7 @@ fn diagnostics_and_doctor_include_v03_redacted_metadata() {
     cfg.install_channel = "homebrew".to_string();
 
     let diag = export_diagnostics_with_context(&conn, &cfg, &paths, 123, false).unwrap();
-    assert_eq!(diag.version, "0.3.0");
+    assert_eq!(diag.version, "0.5.0");
     assert!(!diag.os_version.is_empty());
     assert_eq!(diag.ipc_transport, active_ipc_transport(&paths));
     assert_eq!(diag.install_channel, "homebrew");
@@ -59,7 +59,7 @@ async fn ipc_transport_roundtrip_owner_only() {
         let payload = read_frame_async(&mut stream).await.unwrap().unwrap();
         let req: RpcRequest = serde_json::from_slice(&payload).unwrap();
         assert_eq!(req.method, "daemon.ping");
-        let resp = RpcResponse::ok(req.id, serde_json::json!({ "ok": true, "v": "0.3.0" }));
+        let resp = RpcResponse::ok(req.id, serde_json::json!({ "ok": true, "v": "0.5.0" }));
         write_frame_async(&mut stream, &resp).await.unwrap();
         listener.cleanup();
     });
@@ -72,6 +72,6 @@ async fn ipc_transport_roundtrip_owner_only() {
     .expect("expected daemon response")
     .unwrap();
     assert!(resp.error.is_none());
-    assert_eq!(resp.result.unwrap()["v"], "0.3.0");
+    assert_eq!(resp.result.unwrap()["v"], "0.5.0");
     server_task.await.unwrap();
 }
