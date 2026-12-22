@@ -23,6 +23,8 @@ import {
 
 interface ConflictDrawerProps {
   locale: Locale;
+  initialConflictId?: string | null;
+  onConsumeInitialConflict?: () => void;
   onClose: () => void;
   onResolved: () => void;
   onToast: (message: string) => void;
@@ -52,13 +54,18 @@ function parseDiffLines(unified: string): Array<{
 
 export function ConflictDrawer({
   locale,
+  initialConflictId,
+  onConsumeInitialConflict,
   onClose,
   onResolved,
   onToast,
 }: ConflictDrawerProps) {
   const [openOnly, setOpenOnly] = useState(true);
   const [items, setItems] = useState<ConflictRecord[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(initialConflictId ?? null);
+  const [autoMergePendingFor, setAutoMergePendingFor] = useState<string | null>(
+    initialConflictId ?? null,
+  );
   const [diff, setDiff] = useState<ConflictDiff | null>(null);
   const [mergePreview, setMergePreview] = useState<ConflictMergePreview | null>(null);
   const [loadingMerge, setLoadingMerge] = useState(false);
@@ -74,16 +81,32 @@ export function ConflictDrawer({
     try {
       const list = await ipc.conflicts_list({ openOnly });
       setItems(list);
-      setSelectedId((prev) => {
-        if (prev && list.some((c) => c.id === prev)) return prev;
-        return list[0]?.id ?? null;
-      });
+      if (initialConflictId) {
+        const hit = list.find((c) => c.id === initialConflictId);
+        if (hit) {
+          setSelectedId(hit.id);
+          setAutoMergePendingFor(hit.id);
+          onToast(t(locale, "conflict.deepLinkOpened", { id: hit.id }));
+        } else {
+          setSelectedId((prev) => {
+            if (prev && list.some((c) => c.id === prev)) return prev;
+            return list[0]?.id ?? null;
+          });
+          onToast(t(locale, "conflict.deepLinkNotFound", { id: initialConflictId }));
+        }
+        onConsumeInitialConflict?.();
+      } else {
+        setSelectedId((prev) => {
+          if (prev && list.some((c) => c.id === prev)) return prev;
+          return list[0]?.id ?? null;
+        });
+      }
     } catch (e) {
       setError(String(e));
     } finally {
       setLoadingList(false);
     }
-  }, [openOnly]);
+  }, [openOnly, initialConflictId, onConsumeInitialConflict, onToast, locale]);
 
   useEffect(() => {
     void loadList();
@@ -101,7 +124,23 @@ export function ConflictDrawer({
     ipc
       .conflicts_diff({ id: selectedId })
       .then((d) => {
-        if (!cancelled) setDiff(d);
+        if (cancelled) return;
+        setDiff(d);
+        if (autoMergePendingFor === selectedId && !d.is_binary && !d.too_large) {
+          setAutoMergePendingFor(null);
+          setLoadingMerge(true);
+          ipc
+            .conflicts_merge_preview({ id: selectedId })
+            .then((mp) => {
+              if (!cancelled) setMergePreview(mp);
+            })
+            .catch((e) => {
+              if (!cancelled) setError(String(e));
+            })
+            .finally(() => {
+              if (!cancelled) setLoadingMerge(false);
+            });
+        }
       })
       .catch((e) => {
         if (!cancelled) setError(String(e));
@@ -112,7 +151,7 @@ export function ConflictDrawer({
     return () => {
       cancelled = true;
     };
-  }, [selectedId]);
+  }, [selectedId, autoMergePendingFor]);
 
   const selectedRecord = items.find((c) => c.id === selectedId) ?? null;
 

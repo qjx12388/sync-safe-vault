@@ -2,16 +2,24 @@
 
 const { Notice, Plugin } = require("obsidian");
 
-const PLUGIN_VERSION = "0.5.0";
+const PLUGIN_VERSION = "1.0.0";
 const HEARTBEAT_PATH = ".obsidian/ssv-heartbeat.json";
 const CONFLICTS_DIR = ".ssv-conflicts";
 const CONFLICTS_DEEP_LINK = "sync-safe-vault://conflicts";
 const HEARTBEAT_INTERVAL_MS = 30000;
 
+function extractConflictId(folderPath) {
+  const cleaned = String(folderPath || "").replace(/[\\/]+$/, "");
+  const parts = cleaned.split(/[\\/]/);
+  const leaf = parts[parts.length - 1] || "";
+  return leaf.trim();
+}
+
 class SyncSafeVaultPlugin extends Plugin {
   async onload() {
     this.lastHeartbeatIso = null;
     this.conflictCount = 0;
+    this.latestConflictId = null;
 
     this.statusBarEl = this.addStatusBarItem();
     this.statusBarEl.addClass("ssv-status-bar-item");
@@ -61,7 +69,19 @@ class SyncSafeVaultPlugin extends Plugin {
       id: "ssv-open-conflicts",
       name: "Open SyncSafeVault conflict quarantine",
       callback: () => {
-        this.openConflictsApp();
+        this.openConflictsApp(this.latestConflictId);
+      },
+    });
+
+    this.addCommand({
+      id: "ssv-open-latest-conflict-merge",
+      name: "Open latest conflict in SyncSafeVault 3-way merge",
+      callback: async () => {
+        const info = await this.scanConflicts();
+        this.conflictCount = info.count;
+        this.latestConflictId = info.latestId;
+        this.renderStatus();
+        this.openConflictsApp(info.latestId);
       },
     });
 
@@ -73,37 +93,56 @@ class SyncSafeVaultPlugin extends Plugin {
     );
   }
 
-  openConflictsApp() {
+  buildConflictDeepLink(conflictId) {
+    if (conflictId) {
+      return `${CONFLICTS_DEEP_LINK}/${encodeURIComponent(conflictId)}`;
+    }
+    return CONFLICTS_DEEP_LINK;
+  }
+
+  openConflictsApp(conflictId = null) {
+    const link = this.buildConflictDeepLink(conflictId || this.latestConflictId);
     try {
-      window.open(CONFLICTS_DEEP_LINK);
+      window.open(link);
       new Notice(
         `SyncSafeVault: opening conflict quarantine (${this.conflictCount} open)`
       );
     } catch (_err) {
       new Notice(
-        `SyncSafeVault: ${this.conflictCount} conflict(s) in ${CONFLICTS_DIR}/ — launch SyncSafeVault to review`
+        `SyncSafeVault: ${this.conflictCount} conflict(s) in ${CONFLICTS_DIR}/ — launch ${link}`
       );
     }
   }
 
   async tick() {
-    this.conflictCount = await this.countConflicts();
+    const info = await this.scanConflicts();
+    this.conflictCount = info.count;
+    this.latestConflictId = info.latestId;
     await this.writeHeartbeat();
     this.renderStatus();
   }
 
   async countConflicts() {
+    const info = await this.scanConflicts();
+    return info.count;
+  }
+
+  async scanConflicts() {
     try {
       const adapter = this.app.vault.adapter;
       const exists = await adapter.exists(CONFLICTS_DIR);
       if (!exists) {
-        return 0;
+        return { count: 0, latestId: null };
       }
       const listed = await adapter.list(CONFLICTS_DIR);
-      const folders = Array.isArray(listed.folders) ? listed.folders : [];
-      return folders.length;
+      const folders = Array.isArray(listed.folders) ? listed.folders.slice().sort() : [];
+      const latestFolder = folders.length > 0 ? folders[folders.length - 1] : null;
+      return {
+        count: folders.length,
+        latestId: latestFolder ? extractConflictId(latestFolder) : null,
+      };
     } catch (_err) {
-      return 0;
+      return { count: 0, latestId: null };
     }
   }
 
@@ -136,12 +175,13 @@ class SyncSafeVaultPlugin extends Plugin {
       return;
     }
     if (this.conflictCount > 0) {
+      const deepLink = this.buildConflictDeepLink(this.latestConflictId);
       this.statusBarEl.setText(
         `SSV: ${this.conflictCount} conflict${this.conflictCount === 1 ? "" : "s"}`
       );
       this.statusBarEl.setAttr(
         "title",
-        `Unresolved conflicts in ${CONFLICTS_DIR}/ — click to open ${CONFLICTS_DEEP_LINK}`
+        `Unresolved conflicts in ${CONFLICTS_DIR}/ — click to open ${deepLink}`
       );
     } else {
       this.statusBarEl.setText("SSV: OK");

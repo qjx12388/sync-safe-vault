@@ -2,25 +2,28 @@ use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 use sync_safe_core::config::{
-    now_ns, parse_duration_secs, parse_iso_to_ns, parse_size_bytes, SsvConfig, StorePaths,
+    hex_decode_32, now_ns, parse_duration_secs, parse_iso_to_ns, parse_size_bytes, SsvConfig,
+    StorePaths,
 };
 use sync_safe_core::conflict::{diff_conflict, preview_merge_conflict, resolve_conflict};
 use sync_safe_core::db::{
-    ack_alert, add_watched_root, list_alerts, list_conflicts, list_snapshots, list_watched_roots,
-    open_store_db, remove_watched_root, snooze_root, update_root_quota,
+    ack_alert, add_watched_root, delete_restore_preset, get_restore_preset, list_alerts,
+    list_conflicts, list_restore_presets, list_snapshots, list_watched_roots, open_store_db,
+    remove_watched_root, save_restore_preset, snooze_root, update_root_quota,
 };
 use sync_safe_core::diagnostics::export_diagnostics_with_context;
 use sync_safe_core::doctor::run_doctor;
 use sync_safe_core::health::{get_all_health, SystemProbeEnv};
 use sync_safe_core::ipc_transport::send_rpc_request;
 use sync_safe_core::ipc_types::{
-    RestorePreviewSpec, TrashCursor, TrashQueryFilter, WatchAddRequest,
+    RestorePresetInput, RestorePreviewSpec, TrashCursor, TrashQueryFilter, WatchAddRequest,
 };
 use sync_safe_core::license::{activate_license, load_license_status};
 use sync_safe_core::recipes::{apply_recipe, detect_recipes, list_recipes};
 use sync_safe_core::replica::{
     configure_local_replica, get_replica_status, load_replica_config, pull_replica, push_replica,
-    resolve_replica_keys, verify_replica, LocalDirBackend,
+    recover_standalone, resolve_replica_keys, verify_replica, LocalDirBackend, ReplicaKeys,
+    StreamingReplicaBackend, REPLICA_SALT_KEY,
 };
 use sync_safe_core::restore::{execute_restore_job, preview_restore};
 use sync_safe_core::snapshot::{
@@ -109,6 +112,45 @@ enum Commands {
         include_paths: bool,
         #[arg(long)]
         out: Option<PathBuf>,
+    },
+    /// Standalone disaster recovery directly from an SSVE v1 replica (zero DB, daemon, GUI, or license)
+    RecoverStandalone {
+        /// Replica directory path (or s3://bucket/prefix / r2://... / https://... with --features s3-replica)
+        #[arg(long)]
+        replica: String,
+        /// Path to hex-encoded 32-byte master key (replica.key)
+        #[arg(long, conflicts_with = "passphrase_stdin")]
+        key_file: Option<PathBuf>,
+        /// Read passphrase from stdin and derive key using replica.salt from the replica
+        #[arg(long)]
+        passphrase_stdin: bool,
+        /// Verify every SSVE chunk envelope (AEAD tag + SSVC decode + BLAKE3) before/during recovery
+        #[arg(long)]
+        verify_all: bool,
+        /// Brand-new destination directory for recovered files
+        #[arg(long)]
+        dest: PathBuf,
+        /// Snapshot selector: latest or explicit snapshot ID
+        #[arg(long, default_value = "latest")]
+        snapshot: String,
+        /// Recover all snapshots into <dest>/<snapshot_id>/
+        #[arg(long)]
+        all_snapshots: bool,
+        /// Write machine-readable JSON recovery report to this path
+        #[arg(long)]
+        report_out: Option<PathBuf>,
+        /// Optional S3/R2/WebDAV endpoint URL (requires --features s3-replica)
+        #[arg(long)]
+        endpoint: Option<String>,
+        /// Optional S3/R2 signing region (requires --features s3-replica)
+        #[arg(long)]
+        region: Option<String>,
+        /// Optional bucket prefix override (requires --features s3-replica)
+        #[arg(long)]
+        prefix: Option<String>,
+        /// Use path-style S3 URLs (MinIO / custom endpoints; requires --features s3-replica)
+        #[arg(long)]
+        path_style: bool,
     },
 }
 
@@ -233,6 +275,12 @@ struct RestoreArgs {
     dry_run: bool,
     #[arg(long)]
     apply: bool,
+    /// Load a saved restore preset by id or name
+    #[arg(long)]
+    preset: Option<String>,
+    /// Save the current restore filters, destination, and conflict policy as a named preset
+    #[arg(long)]
+    save_preset: Option<String>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -241,6 +289,12 @@ enum RestoreSub {
         job_id: String,
         #[arg(long, default_value_t = 4)]
         workers: usize,
+    },
+    /// List saved restore presets
+    Presets,
+    /// Delete a saved restore preset by id or name
+    DeletePreset {
+        id_or_name: String,
     },
 }
 
@@ -374,8 +428,192 @@ fn print_output<T: serde::Serialize>(json_mode: bool, value: &T, human: impl FnO
     Ok(())
 }
 
+fn run_recover_standalone(
+    replica: String,
+    key_file: Option<PathBuf>,
+    passphrase_stdin: bool,
+    verify_all: bool,
+    dest: PathBuf,
+    snapshot: String,
+    all_snapshots: bool,
+    report_out: Option<PathBuf>,
+    endpoint: Option<String>,
+    region: Option<String>,
+    prefix: Option<String>,
+    path_style: bool,
+    json_mode: bool,
+) -> Result<()> {
+    use std::io::Read as _;
+    let is_remote = replica.starts_with("s3://")
+        || replica.starts_with("r2://")
+        || replica.starts_with("http://")
+        || replica.starts_with("https://");
+
+    let backend_box: Box<dyn StreamingReplicaBackend> = if is_remote {
+        #[cfg(feature = "s3-replica")]
+        {
+            use sync_safe_core::ipc_types::ReplicaConfig;
+            use sync_safe_core::replica_remote::keyring_store::RemoteCredentials;
+            use sync_safe_core::replica_remote::open_remote_backend;
+            let (backend_kind, ep, bucket, auto_prefix) =
+                if let Some(rest) = replica.strip_prefix("s3://") {
+                    let mut parts = rest.splitn(2, '/');
+                    let b = parts.next().unwrap_or("").to_string();
+                    let p = parts.next().map(str::to_string);
+                    ("s3".to_string(), endpoint.clone(), Some(b), p)
+                } else if let Some(rest) = replica.strip_prefix("r2://") {
+                    let mut parts = rest.splitn(2, '/');
+                    let b = parts.next().unwrap_or("").to_string();
+                    let p = parts.next().map(str::to_string);
+                    ("r2".to_string(), endpoint.clone(), Some(b), p)
+                } else {
+                    ("webdav".to_string(), Some(replica.clone()), None, None)
+                };
+            let ep_final = ep.ok_or_else(|| {
+                anyhow::anyhow!("--endpoint <url> is required when --replica uses {backend_kind}://")
+            })?;
+            let rcfg = ReplicaConfig {
+                backend: backend_kind.clone(),
+                target_path: replica.clone(),
+                salt_hex: String::new(),
+                configured_at: 0,
+                last_push_at: None,
+                last_verify_at: None,
+                last_verify_ok: None,
+                endpoint: Some(ep_final),
+                bucket,
+                region: region.or_else(|| {
+                    if backend_kind == "r2" {
+                        Some("auto".into())
+                    } else {
+                        Some("us-east-1".into())
+                    }
+                }),
+                prefix: prefix.or(auto_prefix),
+                path_style,
+                credential_ref: None,
+            };
+            let creds = RemoteCredentials::from_env();
+            open_remote_backend(&rcfg, &creds)?
+        }
+        #[cfg(not(feature = "s3-replica"))]
+        {
+            let _ = (endpoint, region, prefix, path_style);
+            bail!(
+                "remote replica URL '{replica}' requires building ssv with --features s3-replica (default build is zero-network)"
+            );
+        }
+    } else {
+        let _ = (endpoint, region, prefix, path_style);
+        Box::new(LocalDirBackend::new(PathBuf::from(&replica)))
+    };
+
+    let keys = if let Some(kf) = key_file {
+        let raw = std::fs::read_to_string(&kf)?;
+        let master = hex_decode_32(raw.trim())?;
+        ReplicaKeys::from_master_key(&master)
+    } else if passphrase_stdin {
+        let mut pw = String::new();
+        std::io::stdin().read_to_string(&mut pw)?;
+        let pw = pw.trim_end_matches(&['\r', '\n'][..]);
+        if pw.is_empty() {
+            bail!("empty passphrase on stdin");
+        }
+        let salt_bytes = backend_box.get_object(REPLICA_SALT_KEY)?;
+        if salt_bytes.len() != 32 {
+            bail!("remote replica.salt must be exactly 32 bytes (got {})", salt_bytes.len());
+        }
+        let mut salt = [0u8; 32];
+        salt.copy_from_slice(&salt_bytes);
+        ReplicaKeys::from_passphrase(pw, &salt)
+    } else {
+        bail!("either --key-file <replica.key> or --passphrase-stdin is required");
+    };
+
+    let report = recover_standalone(
+        backend_box.as_ref(),
+        &keys,
+        &dest,
+        &snapshot,
+        all_snapshots,
+        verify_all,
+    )?;
+
+    if let Some(ref out_path) = report_out {
+        if let Some(parent) = out_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        std::fs::write(out_path, serde_json::to_string_pretty(&report)?)?;
+    }
+
+    print_output(json_mode, &report, || {
+        println!(
+            "Standalone DR {}: snapshots={}/{} files_ok={} files_failed={} bytes={} chunks_ok={}/{} corrupted={} missing={}",
+            if report.ok { "OK" } else { "FAILED" },
+            report.snapshots_recovered,
+            report.snapshots_selected.len(),
+            report.files_recovered,
+            report.files_failed,
+            report.bytes_recovered,
+            report.chunks_ok,
+            report.chunks_verified,
+            report.corrupted_chunks.len(),
+            report.missing_chunks.len()
+        );
+        if let Some(err) = &report.error {
+            println!("  ERROR: {err}");
+        }
+    })?;
+
+    if !report.ok {
+        bail!(
+            "{}",
+            report
+                .error
+                .unwrap_or_else(|| "standalone disaster recovery integrity failure".into())
+        );
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
+
+    // Bypass store directory initialization and manifest.sqlite completely for standalone DR.
+    if let Commands::RecoverStandalone {
+        replica,
+        key_file,
+        passphrase_stdin,
+        verify_all,
+        dest,
+        snapshot,
+        all_snapshots,
+        report_out,
+        endpoint,
+        region,
+        prefix,
+        path_style,
+    } = cli.command
+    {
+        return run_recover_standalone(
+            replica,
+            key_file,
+            passphrase_stdin,
+            verify_all,
+            dest,
+            snapshot,
+            all_snapshots,
+            report_out,
+            endpoint,
+            region,
+            prefix,
+            path_style,
+            cli.json,
+        );
+    }
+
     let paths = match cli.store {
         Some(d) => StorePaths::from_root(d),
         None => StorePaths::default_store(),
@@ -672,33 +910,94 @@ fn main() -> Result<()> {
             }
         },
         Commands::Restore(args) => {
-            if let Some(RestoreSub::Resume { job_id, workers }) = args.sub {
-                let st = execute_restore_job(&conn, &store, &job_id, workers, None, None)?;
-                print_output(cli.json, &st, || {
-                    println!(
-                        "Restore job {} -> {} (done={}/{}, failed={}, skipped={})",
-                        st.job_id, st.status, st.done_items, st.total_items, st.failed_items, st.skipped_items
-                    );
-                })?;
+            if let Some(sub) = args.sub {
+                match sub {
+                    RestoreSub::Resume { job_id, workers } => {
+                        let st = execute_restore_job(&conn, &store, &job_id, workers, None, None)?;
+                        print_output(cli.json, &st, || {
+                            println!(
+                                "Restore job {} -> {} (done={}/{}, failed={}, skipped={})",
+                                st.job_id, st.status, st.done_items, st.total_items, st.failed_items, st.skipped_items
+                            );
+                        })?;
+                    }
+                    RestoreSub::Presets => {
+                        let presets = list_restore_presets(&conn)?;
+                        print_output(cli.json, &presets, || {
+                            if presets.is_empty() {
+                                println!("No saved restore presets.");
+                            }
+                            for p in &presets {
+                                println!(
+                                    "{}  {}  policy={}  sources={:?}  dest={:?}",
+                                    p.id, p.name, p.conflict_policy, p.sources, p.dest_override
+                                );
+                            }
+                        })?;
+                    }
+                    RestoreSub::DeletePreset { id_or_name } => {
+                        let removed = delete_restore_preset(&conn, &id_or_name)?;
+                        print_output(cli.json, &serde_json::json!({ "deleted": removed }), || {
+                            println!("Deleted={removed}");
+                        })?;
+                    }
+                }
             } else {
-                let source = match args.source {
-                    Some(s) => s,
-                    None => bail!("--source is required (trash | mac_trash:<dir> | win_recycle:<dir> | snapshot:<id>)"),
+                let loaded_preset = match args.preset.as_deref() {
+                    Some(name) => Some(get_restore_preset(&conn, name)?),
+                    None => None,
                 };
-                let scan = scan_sources(&conn, &[source])?;
-                let filter = TrashQueryFilter {
-                    since_ns: args.since.as_deref().map(parse_iso_to_ns).transpose()?,
-                    until_ns: args.until.as_deref().map(parse_iso_to_ns).transpose()?,
-                    glob: args.glob,
-                    exts: args
-                        .ext
-                        .map(|s| s.split(',').map(|x| x.trim().to_string()).collect()),
-                    ..Default::default()
+                let sources: Vec<String> = match args.source {
+                    Some(s) => vec![s],
+                    None => match &loaded_preset {
+                        Some(p) if !p.sources.is_empty() => p.sources.clone(),
+                        _ => bail!("--source is required (trash | mac_trash:<dir> | win_recycle:<dir> | snapshot:<id>) or pass --preset <name>"),
+                    },
                 };
-                let policy = args.on_conflict.replace('-', "_");
+                let mut filter = loaded_preset
+                    .as_ref()
+                    .map(|p| p.filter.clone())
+                    .unwrap_or_default();
+                if let Some(s) = args.since.as_deref() {
+                    filter.since_ns = Some(parse_iso_to_ns(s)?);
+                }
+                if let Some(u) = args.until.as_deref() {
+                    filter.until_ns = Some(parse_iso_to_ns(u)?);
+                }
+                if args.glob.is_some() {
+                    filter.glob = args.glob;
+                }
+                if let Some(e) = args.ext {
+                    filter.exts = Some(e.split(',').map(|x| x.trim().to_string()).collect());
+                }
+                let dest_override = args
+                    .dest
+                    .or_else(|| loaded_preset.as_ref().and_then(|p| p.dest_override.clone()));
+                let policy = if args.on_conflict == "rename" {
+                    loaded_preset
+                        .as_ref()
+                        .map(|p| p.conflict_policy.clone())
+                        .unwrap_or_else(|| "rename".to_string())
+                } else {
+                    args.on_conflict.replace('-', "_")
+                };
+                if let Some(preset_name) = args.save_preset {
+                    let saved = save_restore_preset(
+                        &conn,
+                        &RestorePresetInput {
+                            name: preset_name,
+                            sources: sources.clone(),
+                            filter: filter.clone(),
+                            dest_override: dest_override.clone(),
+                            conflict_policy: policy.clone(),
+                        },
+                    )?;
+                    eprintln!("Saved restore preset '{}' ({})", saved.name, saved.id);
+                }
+                let scan = scan_sources(&conn, &sources)?;
                 let spec = RestorePreviewSpec {
                     scan_id: scan.scan_id,
-                    dest_override: args.dest,
+                    dest_override,
                     conflict_policy: policy,
                     filter,
                     workers: Some(args.workers),
@@ -1116,6 +1415,7 @@ fn main() -> Result<()> {
                 println!("{encoded}");
             }
         }
+        Commands::RecoverStandalone { .. } => unreachable!("handled before store init"),
     }
 
     Ok(())

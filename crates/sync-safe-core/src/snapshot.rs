@@ -1,12 +1,15 @@
+use crate::chaos_point;
 use crate::chunk_store::ChunkStore;
 use crate::config::{
     build_ignore_matcher, disk_space_for_path, hex_encode, is_ignored, now_ns, now_sec,
-    set_background_io_priority, should_skip_heavy_media, RetentionPolicy,
+    set_background_io_priority, should_skip_heavy_media, sync_parent_dir, RetentionPolicy,
     EMERGENCY_FREE_DISK_FLOOR_BYTES,
 };
 use crate::db::{get_snapshot, get_watched_root, inc_error_counter};
 use crate::error::{Result, SsvError};
-use crate::ipc_types::{GcReport, SnapshotFileDiff, SnapshotRecord, SnapshotSummary};
+use crate::ipc_types::{
+    GcReport, RootStorageUsage, SnapshotFileDiff, SnapshotRecord, SnapshotSummary,
+};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -56,6 +59,7 @@ pub fn create_snapshot(
             root.path
         )));
     }
+    chaos_point!("snap_01");
 
     let matcher = build_ignore_matcher(root_path, extra_ignores)?;
     let canonical_root = root_path
@@ -64,6 +68,7 @@ pub fn create_snapshot(
 
     // Load previous snapshot entries for fast unchanged-file reuse and truncation detection.
     let prev_map = load_latest_entries_map(conn, &root.id)?;
+    chaos_point!("snap_02");
 
     let mut files_to_record: Vec<(String, i64, i64, [u8; 32], Vec<[u8; 32]>)> = Vec::new();
     let mut seen_paths: HashSet<String> = HashSet::new();
@@ -168,6 +173,7 @@ pub fn create_snapshot(
         }
     }
 
+    chaos_point!("snap_03");
     // Track deleted entries relative to previous snapshot.
     let mut deleted_entries: Vec<(String, i64, i64, [u8; 32])> = Vec::new();
     for (rel, prev) in &prev_map {
@@ -179,6 +185,7 @@ pub fn create_snapshot(
     let snap_id = uuid::Uuid::new_v4().simple().to_string()[..16].to_string();
     let created_at = now_ns();
     let total_files = files_to_record.len() as i64;
+    chaos_point!("snap_04");
 
     let tx = conn.unchecked_transaction()?;
     tx.execute(
@@ -194,6 +201,7 @@ pub fn create_snapshot(
             total_bytes
         ],
     )?;
+    chaos_point!("snap_05");
 
     {
         let mut entry_stmt = tx.prepare(
@@ -206,16 +214,21 @@ pub fn create_snapshot(
         for (rel, sz, mtime, hash, chunks) in &files_to_record {
             entry_stmt.execute(params![snap_id, rel, sz, mtime, &hash[..], 0i64])?;
             let entry_id = tx.last_insert_rowid();
+            chaos_point!("snap_06");
             for (seq, ch) in chunks.iter().enumerate() {
                 fc_stmt.execute(params![entry_id, seq as i64, &ch[..]])?;
+                chaos_point!("snap_07");
             }
         }
         for (rel, sz, mtime, hash) in &deleted_entries {
             entry_stmt.execute(params![snap_id, rel, sz, mtime, &hash[..], 1i64])?;
         }
     }
+    chaos_point!("snap_08");
     tx.commit()?;
+    chaos_point!("snap_09");
     recompute_chunk_ref_counts(conn)?;
+    chaos_point!("snap_10");
 
     Ok(SnapshotOutcome {
         snapshot: SnapshotRecord {
@@ -397,6 +410,9 @@ pub fn restore_file_from_entry(
         )));
     }
     fs::rename(&tmp_path, dest_path)?;
+    if let Some(parent) = dest_path.parent() {
+        sync_parent_dir(parent);
+    }
     Ok((bytes_written, actual_hash))
 }
 
@@ -512,6 +528,55 @@ pub fn snapshot_status(conn: &Connection, store: &ChunkStore) -> Result<Snapshot
         1.0
     };
     let orphan_tmp_cleaned = store.sweep_orphan_tmp().unwrap_or(0);
+    let mut per_root_bytes = Vec::new();
+    let mut root_stmt = conn.prepare(
+        "SELECT id, path, profile, quota_bytes FROM watched_roots ORDER BY path ASC",
+    )?;
+    let root_rows: Vec<(String, String, String, i64)> = root_stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    for (root_id, path, profile, quota_bytes) in root_rows {
+        let r_snaps: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM snapshots WHERE root_id = ?1",
+                params![&root_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let r_raw: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(fe.size_bytes), 0)
+                 FROM file_entries fe
+                 JOIN snapshots s ON s.id = fe.snapshot_id
+                 WHERE s.root_id = ?1 AND fe.is_deleted = 0",
+                params![&root_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let r_stored: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(stored_len), 0) FROM (
+                     SELECT DISTINCT c.hash, c.stored_len
+                     FROM chunks c
+                     JOIN file_chunks fc ON fc.chunk_hash = c.hash
+                     JOIN file_entries fe ON fe.id = fc.entry_id
+                     JOIN snapshots s ON s.id = fe.snapshot_id
+                     WHERE s.root_id = ?1
+                 )",
+                params![&root_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        per_root_bytes.push(RootStorageUsage {
+            root_id,
+            path,
+            profile,
+            stored_bytes: r_stored,
+            raw_bytes: r_raw,
+            quota_bytes,
+            snapshot_count: r_snaps,
+        });
+    }
     Ok(SnapshotSummary {
         root_count,
         snapshot_count,
@@ -521,6 +586,7 @@ pub fn snapshot_status(conn: &Connection, store: &ChunkStore) -> Result<Snapshot
         total_stored_bytes,
         dedup_ratio,
         orphan_tmp_cleaned,
+        per_root_bytes,
     })
 }
 
@@ -552,6 +618,7 @@ pub fn run_gc(
     let roots: Vec<(String, i64)> = roots_stmt
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<std::result::Result<Vec<_>, _>>()?;
+    chaos_point!("gc_01");
 
     for (root_id, _quota) in &roots {
         let mut stmt = conn.prepare(
@@ -660,7 +727,9 @@ pub fn run_gc(
     }
 
     let pruned_snapshots = to_prune.len();
+    chaos_point!("gc_02");
     if !to_prune.is_empty() {
+        chaos_point!("gc_03");
         let tx = conn.unchecked_transaction()?;
         for sid in &to_prune {
             // Never delete a snapshot referenced by an alert.
@@ -670,11 +739,14 @@ pub fn run_gc(
             )?;
             tx.execute("DELETE FROM snapshots WHERE id = ?1 AND pinned = 0", params![sid])?;
         }
+        chaos_point!("gc_04");
         tx.commit()?;
     }
+    chaos_point!("gc_05");
 
     // Phase 1: Recompute reachability (mark) and tombstone unreferenced chunks.
     recompute_chunk_ref_counts(conn)?;
+    chaos_point!("gc_06");
     let tombstoned_chunks = conn.execute(
         "UPDATE chunks SET tombstoned_at = ?1 WHERE ref_count = 0 AND tombstoned_at IS NULL",
         params![now_s],
@@ -684,6 +756,7 @@ pub fn run_gc(
         "UPDATE chunks SET tombstoned_at = NULL WHERE ref_count > 0 AND tombstoned_at IS NOT NULL",
         [],
     )?;
+    chaos_point!("gc_07");
 
     // Phase 2: Sweep tombstoned chunks older than grace window.
     let cutoff = now_s - grace_sec;
@@ -703,7 +776,9 @@ pub fn run_gc(
         }
         let mut h = [0u8; 32];
         h.copy_from_slice(&blob);
+        chaos_point!("gc_08");
         let _ = store.delete_chunk_file(&h);
+        chaos_point!("gc_09");
         conn.execute("DELETE FROM chunks WHERE hash = ?1 AND ref_count = 0", params![&h[..]])?;
         deleted_chunks += 1;
         reclaimed_bytes += slen;
@@ -714,6 +789,7 @@ pub fn run_gc(
         [],
         |r| r.get(0),
     )?;
+    chaos_point!("gc_10");
     let _ = store.sweep_orphan_tmp();
 
     Ok(GcReport {

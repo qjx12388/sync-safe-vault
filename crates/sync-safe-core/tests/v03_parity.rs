@@ -32,7 +32,7 @@ fn diagnostics_and_doctor_include_v03_redacted_metadata() {
     cfg.install_channel = "homebrew".to_string();
 
     let diag = export_diagnostics_with_context(&conn, &cfg, &paths, 123, false).unwrap();
-    assert_eq!(diag.version, "0.5.0");
+    assert_eq!(diag.version, "1.0.0");
     assert!(!diag.os_version.is_empty());
     assert_eq!(diag.ipc_transport, active_ipc_transport(&paths));
     assert_eq!(diag.install_channel, "homebrew");

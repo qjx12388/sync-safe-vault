@@ -1,8 +1,28 @@
-# `sync-safe-vault` (v0.5.0)
+# `sync-safe-vault` (v1.0.0)
 
-Local-first, zero-subscription desktop daemon (`ssvd`), CLI (`ssv`), Rust core (`sync-safe-core`), embeddable C-ABI SDK (`sync-safe-ffi`), Obsidian companion plugin (`obsidian-sync-safe` v0.5.0), and Tauri v2 menu-bar/tray app (`SyncSafeVault`) protecting Obsidian vaults, WPS/Office drafts, CapCut/剪映 desktop projects, scanned PDFs, and cloud-synced workspaces from silent disconnects, mid-edit crashes, and destructive bulk deletions.
+Local-first, zero-subscription desktop daemon (`ssvd`), CLI (`ssv`), Rust core (`sync-safe-core`), embeddable C-ABI SDK (`sync-safe-ffi`), Obsidian companion plugin (`obsidian-sync-safe` v1.0.0), and Tauri v2 menu-bar/tray app (`SyncSafeVault`) protecting Obsidian vaults, WPS/Office drafts, CapCut/剪映 desktop projects, scanned PDFs, and cloud-synced workspaces from silent disconnects, mid-edit crashes, and destructive bulk deletions.
 
 **Zero cloud accounts · Zero credentials · Zero outbound HTTP/TLS dependencies in default `sync-safe-core`, `ssvd`, and `ssv`.**
+
+## What's New in v1.0.0 (Shared Durability Core + Track A Consumer Pro GA)
+
+- **M1.1 Formal On-Disk Format Freeze & Golden Vectors ([`FORMAT_SPEC.md`](FORMAT_SPEC.md)):**
+  - Froze `SSVC` v1, FastCDC v2020 (`64 KiB` / `256 KiB` / `1 MiB`, `max_single_file_bytes = 0`), `SSVE` v1 (exact legacy KDF/AAD literals + `KDF_ROUNDS = 20_000`), `SSV1` Ed25519 offline licenses (epoch `2`), and `manifest.sqlite` additive-only `v1.x` contract (`schema_version = 2`).
+  - Read-only schema probe refuses `schema_version >= 200` non-destructively (`SsvError::UnsupportedSchemaVersion`); atomic `0600` pre-migration backup (`manifest.sqlite.bak-v<v>`) written before transactional additive migration.
+  - Committed binary golden vectors under `crates/sync-safe-core/tests/fixtures/golden_v1/` verified by `golden_vectors.rs` and `scripts/verify_ssve_standalone.py`.
+- **M1.2 Automated 50-Point `SIGKILL` / `TerminateProcess` Chaos Harness:**
+  - Opt-in `chaos-test` feature (NOT in `default`; CI enforces `0` `SSV_CHAOS_POINT` symbols in default release binaries).
+  - 50 named fault points across `chunk_store.rs` (`15`), `snapshot.rs::create_snapshot` (`10`), `snapshot.rs::run_gc` (`10`), `restore.rs::execute_restore_job` (`10`), and `replica.rs::push_replica` (`5`).
+  - Multi-OS matrix in `.github/workflows/chaos-ci.yml`.
+- **M1.3 Standalone CLI Disaster Recovery ([`docs/DISASTER_RECOVERY.md`](docs/DISASTER_RECOVERY.md)):**
+  - `ssv recover-standalone` recovers directly from `SSVE` v1 replicas (local/NAS/USB, or S3/R2/WebDAV with `--features s3-replica`) with zero prior `manifest.sqlite`, zero daemon, zero GUI, and zero license key.
+  - Independent Python reference verifier `scripts/verify_ssve_standalone.py`.
+- **M1.4 Track A — Consumer Pro GA UX & Obsidian Companion `v1.0.0`:**
+  - Saved restore presets (`restore_presets` table, CLI, `ssvd` IPC, Tauri, and `BulkRestoreWindow` UI).
+  - Replica scrub reminders (`last_verified_at`, overdue badge, Verify Replica button) and per-root storage visualizer bar (`TrayPopover`).
+  - Offline turnkey BYO cloud setup wizard (Cloudflare R2, Backblaze B2, AWS S3, Nextcloud/Synology WebDAV) generating exact CLI commands with zero network in default build.
+  - Obsidian plugin `v1.0.0` deep-link `sync-safe-vault://conflicts/<conflict_id>` wired directly into `ConflictDrawer.tsx` 3-way merge view.
+  - Added [`SECURITY.md`](SECURITY.md), [`SUPPORT.md`](SUPPORT.md), and [`CHANGELOG.md`](CHANGELOG.md).
 
 ## What's New in v0.5.0
 

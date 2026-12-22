@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "preact/hooks";
 import {
   basename,
+  formatRelativeAge,
   normalizeLocale,
   t,
   type Locale,
@@ -13,9 +14,11 @@ import {
   type DashboardState,
   type DoctorReport,
   type ReplicaStatus,
+  type SnapshotSummary,
   type WatchHealth,
 } from "./ipc";
 import { BulkRestoreWindow } from "./components/BulkRestoreWindow";
+import { CloudWizardModal } from "./components/CloudWizardModal";
 import { ConflictDrawer } from "./components/ConflictDrawer";
 import { CheckCircleIcon, KeyIcon, ShieldIcon, XIcon } from "./components/Icons";
 import {
@@ -25,6 +28,14 @@ import {
 import { TrayPopover } from "./components/TrayPopover";
 
 type View = "popover" | "restore" | "conflicts" | "onboarding";
+
+function parseConflictDeepLink(raw: string | null | undefined): string | null | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^sync-safe-vault:\/\/conflicts(?:\/([^/?#]+))?/i);
+  if (!match) return undefined;
+  return match[1] ? decodeURIComponent(match[1]) : null;
+}
 
 export function App() {
   const [dashboard, setDashboard] = useState<DashboardState | null>(null);
@@ -39,7 +50,11 @@ export function App() {
   const [doctorLoading, setDoctorLoading] = useState(false);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [cloudWizardOpen, setCloudWizardOpen] = useState(false);
   const [replicaStatus, setReplicaStatus] = useState<ReplicaStatus | null>(null);
+  const [verifyingReplica, setVerifyingReplica] = useState(false);
+  const [snapshotSummary, setSnapshotSummary] = useState<SnapshotSummary | null>(null);
+  const [deepLinkConflictId, setDeepLinkConflictId] = useState<string | null>(null);
   const [newPath, setNewPath] = useState("");
   const [newProfile, setNewProfile] = useState("obsidian");
   const [newHeartbeat, setNewHeartbeat] = useState("");
@@ -52,16 +67,25 @@ export function App() {
     }, 2800);
   }, []);
 
+  const applyDeepLink = useCallback((raw: string | null | undefined) => {
+    const parsed = parseConflictDeepLink(raw);
+    if (parsed === undefined) return;
+    setDeepLinkConflictId(parsed);
+    setView("conflicts");
+  }, []);
+
   const refreshState = useCallback(async (isInitial = false) => {
     try {
-      const [dash, alertList, rep] = await Promise.all([
+      const [dash, alertList, rep, snapStat] = await Promise.all([
         ipc.get_dashboard_state(),
         ipc.list_alerts({ openOnly: true }),
         ipc.replica_status().catch(() => null),
+        ipc.snapshot_status().catch(() => null),
       ]);
       setDashboard(dash);
       setAlerts(alertList);
       setReplicaStatus(rep);
+      setSnapshotSummary(snapStat);
       if (isInitial) {
         const norm = normalizeLocale(dash.locale);
         setLocale(norm);
@@ -69,26 +93,45 @@ export function App() {
         if (!dash.onboarding_done) {
           setView("onboarding");
         }
+        const qsLink = new URLSearchParams(window.location.search).get("deep_link");
+        const hashLink = window.location.hash.startsWith("#sync-safe-vault://")
+          ? window.location.hash.slice(1)
+          : null;
+        if (qsLink || hashLink) {
+          applyDeepLink(qsLink ?? hashLink);
+        } else {
+          const initLink = await ipc.consume_initial_deep_link().catch(() => null);
+          if (initLink) applyDeepLink(initLink);
+        }
       }
       setError(null);
     } catch (e) {
       setError(String(e));
     }
-  }, []);
+  }, [applyDeepLink]);
 
   useEffect(() => {
     void refreshState(true);
     const interval = window.setInterval(() => {
       void refreshState(false);
     }, 15_000);
-    return () => window.clearInterval(interval);
-  }, [refreshState]);
+    const onDeepLink = (ev: Event) => {
+      const detail = (ev as CustomEvent<string>).detail;
+      applyDeepLink(detail);
+    };
+    window.addEventListener("ssv-deep-link", onDeepLink);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("ssv-deep-link", onDeepLink);
+    };
+  }, [refreshState, applyDeepLink]);
 
   // Global Escape handler for sub-views and dialogs
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (settingsOpen) setSettingsOpen(false);
+      if (cloudWizardOpen) setCloudWizardOpen(false);
+      else if (settingsOpen) setSettingsOpen(false);
       else if (doctorReport || doctorLoading) {
         setDoctorReport(null);
         setDoctorLoading(false);
@@ -98,7 +141,28 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [settingsOpen, doctorReport, doctorLoading, view]);
+  }, [cloudWizardOpen, settingsOpen, doctorReport, doctorLoading, view]);
+
+  const handleVerifyReplica = async () => {
+    setVerifyingReplica(true);
+    try {
+      const rep = await ipc.replica_verify();
+      await refreshState(false);
+      if (rep.ok) {
+        showToast(t(locale, "settings.replicaVerifiedToast", { checked: rep.chunks_ok }));
+      } else {
+        showToast(
+          t(locale, "settings.replicaVerifyFailToast", {
+            error: rep.error ?? `${rep.corrupted_chunks.length} corrupted`,
+          }),
+        );
+      }
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setVerifyingReplica(false);
+    }
+  };
 
   const handleToggleLocale = async () => {
     const next: Locale = locale === "en" ? "zh-CN" : "en";
@@ -315,6 +379,9 @@ export function App() {
           locale={locale}
           isPreview={!isTauriRuntime()}
           busy={busy}
+          replicaStatus={replicaStatus}
+          verifyingReplica={verifyingReplica}
+          snapshotSummary={snapshotSummary}
           doctorReport={doctorReport}
           doctorLoading={doctorLoading}
           onCloseDoctor={() => {
@@ -326,6 +393,7 @@ export function App() {
           onOpenOnboarding={() => setView("onboarding")}
           onOpenSettings={() => setSettingsOpen(true)}
           onRunDoctor={() => void handleRunDoctor()}
+          onVerifyReplica={() => void handleVerifyReplica()}
           onOpenFdaSettings={() => void handleOpenFdaSettings()}
           onTogglePause={() => void handleTogglePause()}
           onToggleLocale={() => void handleToggleLocale()}
@@ -349,6 +417,8 @@ export function App() {
       {view === "conflicts" && (
         <ConflictDrawer
           locale={locale}
+          initialConflictId={deepLinkConflictId}
+          onConsumeInitialConflict={() => setDeepLinkConflictId(null)}
           onClose={() => setView("popover")}
           onResolved={() => void refreshState(false)}
           onToast={showToast}
@@ -571,11 +641,44 @@ export function App() {
                       })
                     : t(locale, "settings.replicaNotConfigured")}
                 </div>
+                {replicaStatus?.configured && (
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
+                    <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>
+                      {(replicaStatus.last_verified_at ?? replicaStatus.last_verify_at)
+                        ? t(locale, "settings.replicaLastVerified", {
+                            age: formatRelativeAge(
+                              locale,
+                              replicaStatus.last_verified_at ?? replicaStatus.last_verify_at,
+                            ),
+                          })
+                        : t(locale, "settings.replicaNeverVerified")}
+                    </span>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      disabled={verifyingReplica || busy}
+                      onClick={() => void handleVerifyReplica()}
+                    >
+                      {verifyingReplica
+                        ? t(locale, "tray.replicaScrub.verifying")
+                        : t(locale, "settings.replicaVerifyBtn")}
+                    </button>
+                  </div>
+                )}
                 <div style={{ fontSize: "10.5px", color: "var(--text-muted)" }}>
                   {t(locale, "settings.replicaOptInNote")}
                 </div>
                 <div class="mono" style={{ fontSize: "10px", color: "var(--text-muted)" }}>
                   {t(locale, "settings.replicaCliHint")}
+                </div>
+                <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    onClick={() => setCloudWizardOpen(true)}
+                  >
+                    {t(locale, "settings.cloudWizardBtn")}
+                  </button>
                 </div>
               </div>
 
@@ -606,6 +709,14 @@ export function App() {
             </footer>
           </div>
         </div>
+      )}
+
+      {cloudWizardOpen && (
+        <CloudWizardModal
+          locale={locale}
+          onClose={() => setCloudWizardOpen(false)}
+          onToast={showToast}
+        />
       )}
 
       {toast && (

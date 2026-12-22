@@ -7,21 +7,28 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use sync_safe_core::config::{now_ns, SsvConfig, StorePaths};
 use sync_safe_core::conflict::{diff_conflict, preview_merge_conflict, resolve_conflict};
-use sync_safe_core::db::{get_restore_job_status, open_store_db};
+use sync_safe_core::db::{
+    delete_restore_preset, get_restore_job_status, list_restore_presets, open_store_db,
+    save_restore_preset,
+};
 use sync_safe_core::doctor::run_doctor;
 use sync_safe_core::health::{get_all_health, SystemProbeEnv};
 use sync_safe_core::ipc_transport::{active_ipc_transport, send_rpc_request};
 use sync_safe_core::ipc_types::{
     AlertRecord, ConflictDiff, ConflictMergePreview, ConflictRecord, DashboardState, DoctorReport,
-    LicenseStatus, ReplicaStatus, RestoreJobStatus, RestorePreviewSpec, RestorePreviewSummary,
-    SnapshotRecord, TrashCursor, TrashQueryFilter, TrashQueryResponse, TrashScanResult,
+    LicenseStatus, ReplicaStatus, ReplicaVerifyReport, RestoreJobStatus, RestorePreset,
+    RestorePresetInput, RestorePreviewSpec, RestorePreviewSummary, SnapshotRecord,
+    SnapshotSummary, TrashCursor, TrashQueryFilter, TrashQueryResponse, TrashScanResult,
     WatchAddRequest, WatchHealth, WatchedRoot,
 };
 use sync_safe_core::license::{activate_license, load_license_status};
-use sync_safe_core::replica::get_replica_status;
+use sync_safe_core::replica::{
+    get_replica_status, load_replica_config, resolve_replica_keys, verify_replica, LocalDirBackend,
+};
 use sync_safe_core::restore::{
     cancel_restore_job, execute_restore_job, pause_restore_job, preview_restore,
 };
+use sync_safe_core::snapshot::snapshot_status as core_snapshot_status;
 use sync_safe_core::trash::{query_trash, scan_sources};
 use sync_safe_core::ChunkStore;
 use tauri::menu::{Menu, MenuItem};
@@ -33,10 +40,11 @@ struct AppState {
     store: ChunkStore,
     cfg: Mutex<SsvConfig>,
     paused: AtomicBool,
+    initial_deep_link: Mutex<Option<String>>,
 }
 
 impl AppState {
-    fn new() -> Self {
+    fn new(initial_deep_link: Option<String>) -> Self {
         let paths = StorePaths::default_store();
         let _ = paths.ensure_dirs();
         let cfg = SsvConfig::load(&paths.config_file).unwrap_or_default();
@@ -46,6 +54,7 @@ impl AppState {
             store,
             cfg: Mutex::new(cfg),
             paused: AtomicBool::new(false),
+            initial_deep_link: Mutex::new(initial_deep_link),
         }
     }
 }
@@ -504,6 +513,91 @@ fn replica_status(state: State<'_, Arc<AppState>>) -> Result<ReplicaStatus, Stri
 }
 
 #[tauri::command]
+fn replica_verify(state: State<'_, Arc<AppState>>) -> Result<ReplicaVerifyReport, String> {
+    if let Some(res) = try_daemon_rpc::<ReplicaVerifyReport>(
+        &state.paths,
+        "replica.verify",
+        serde_json::json!({}),
+    ) {
+        return res;
+    }
+    let conn = open_store_db(&state.paths).map_err(|e| e.to_string())?;
+    let cfg = load_replica_config(&conn)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "replica not configured".to_string())?;
+    if cfg.backend != "local_dir" {
+        return Err(format!(
+            "remote replica backend '{}' requires running ssvd built with --features s3-replica",
+            cfg.backend
+        ));
+    }
+    let keys = resolve_replica_keys(&state.paths, &cfg, None).map_err(|e| e.to_string())?;
+    let backend = LocalDirBackend::new(&cfg.target_path);
+    verify_replica(Some(&conn), &backend, &keys).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn snapshot_status(state: State<'_, Arc<AppState>>) -> Result<SnapshotSummary, String> {
+    if let Some(res) =
+        try_daemon_rpc::<SnapshotSummary>(&state.paths, "snapshot.status", serde_json::json!({}))
+    {
+        return res;
+    }
+    let conn = open_store_db(&state.paths).map_err(|e| e.to_string())?;
+    core_snapshot_status(&conn, &state.store).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn restore_presets_list(state: State<'_, Arc<AppState>>) -> Result<Vec<RestorePreset>, String> {
+    if let Some(res) = try_daemon_rpc::<Vec<RestorePreset>>(
+        &state.paths,
+        "restore.presets_list",
+        serde_json::json!({}),
+    ) {
+        return res;
+    }
+    let conn = open_store_db(&state.paths).map_err(|e| e.to_string())?;
+    list_restore_presets(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn restore_preset_save(
+    state: State<'_, Arc<AppState>>,
+    input: RestorePresetInput,
+) -> Result<RestorePreset, String> {
+    if let Ok(params) = serde_json::to_value(&input) {
+        if let Some(res) =
+            try_daemon_rpc::<RestorePreset>(&state.paths, "restore.preset_save", params)
+        {
+            return res;
+        }
+    }
+    let conn = open_store_db(&state.paths).map_err(|e| e.to_string())?;
+    save_restore_preset(&conn, &input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn restore_preset_delete(
+    state: State<'_, Arc<AppState>>,
+    id_or_name: String,
+) -> Result<bool, String> {
+    if let Some(res) = try_daemon_rpc::<bool>(
+        &state.paths,
+        "restore.preset_delete",
+        serde_json::json!({ "id_or_name": id_or_name }),
+    ) {
+        return res;
+    }
+    let conn = open_store_db(&state.paths).map_err(|e| e.to_string())?;
+    delete_restore_preset(&conn, &id_or_name).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn consume_initial_deep_link(state: State<'_, Arc<AppState>>) -> Option<String> {
+    state.initial_deep_link.lock().unwrap().take()
+}
+
+#[tauri::command]
 fn license_status(state: State<'_, Arc<AppState>>) -> Result<LicenseStatus, String> {
     if let Some(res) =
         try_daemon_rpc::<LicenseStatus>(&state.paths, "license.status", serde_json::json!({}))
@@ -577,7 +671,8 @@ fn toggle_popover_window(app: &AppHandle) {
 }
 
 fn main() {
-    let shared_state = Arc::new(AppState::new());
+    let initial_deep_link = std::env::args().find(|a| a.starts_with("sync-safe-vault://"));
+    let shared_state = Arc::new(AppState::new(initial_deep_link));
     let launched_autostart = std::env::args().any(|a| a == "--autostart");
 
     tauri::Builder::default()
@@ -662,6 +757,12 @@ fn main() {
             license_status,
             license_activate,
             replica_status,
+            replica_verify,
+            snapshot_status,
+            restore_presets_list,
+            restore_preset_save,
+            restore_preset_delete,
+            consume_initial_deep_link,
             set_locale,
             set_onboarding_done,
             set_paused,

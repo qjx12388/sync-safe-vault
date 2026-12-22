@@ -211,6 +211,7 @@ export interface ReplicaStatus {
   key_present: boolean;
   last_push_at: number | null;
   last_verify_at: number | null;
+  last_verified_at?: number | null;
   last_verify_ok: boolean | null;
   encryption: string;
   endpoint?: string | null;
@@ -218,6 +219,58 @@ export interface ReplicaStatus {
   region?: string | null;
   prefix?: string | null;
   remote_feature_enabled?: boolean;
+}
+
+export interface ReplicaVerifyReport {
+  ok: boolean;
+  backend: string;
+  target_path: string;
+  manifest_ok: boolean;
+  chunks_checked: number;
+  chunks_ok: number;
+  corrupted_chunks: string[];
+  missing_chunks: string[];
+  error: string | null;
+}
+
+export interface RootStorageUsage {
+  root_id: string;
+  path: string;
+  profile: string;
+  stored_bytes: number;
+  raw_bytes: number;
+  quota_bytes: number;
+  snapshot_count: number;
+}
+
+export interface SnapshotSummary {
+  root_count: number;
+  snapshot_count: number;
+  pinned_count: number;
+  chunk_count: number;
+  total_raw_bytes: number;
+  total_stored_bytes: number;
+  dedup_ratio: number;
+  orphan_tmp_cleaned: number;
+  per_root_bytes?: RootStorageUsage[];
+}
+
+export interface RestorePreset {
+  id: string;
+  name: string;
+  sources: string[];
+  filter: TrashQueryFilter;
+  dest_override: string | null;
+  conflict_policy: ConflictPolicy | string;
+  created_at: number;
+}
+
+export interface RestorePresetInput {
+  name: string;
+  sources: string[];
+  filter: TrashQueryFilter;
+  dest_override?: string;
+  conflict_policy: ConflictPolicy;
 }
 
 export interface DashboardState {
@@ -367,6 +420,30 @@ export const ipc = {
 
   replica_status(): Promise<ReplicaStatus> {
     return call<ReplicaStatus>("replica_status");
+  },
+
+  replica_verify(): Promise<ReplicaVerifyReport> {
+    return call<ReplicaVerifyReport>("replica_verify");
+  },
+
+  snapshot_status(): Promise<SnapshotSummary> {
+    return call<SnapshotSummary>("snapshot_status");
+  },
+
+  restore_presets_list(): Promise<RestorePreset[]> {
+    return call<RestorePreset[]>("restore_presets_list");
+  },
+
+  restore_preset_save(args: { input: RestorePresetInput }): Promise<RestorePreset> {
+    return call<RestorePreset>("restore_preset_save", args);
+  },
+
+  restore_preset_delete(args: { idOrName: string }): Promise<boolean> {
+    return call<boolean>("restore_preset_delete", args);
+  },
+
+  consume_initial_deep_link(): Promise<string | null> {
+    return call<string | null>("consume_initial_deep_link");
   },
 
   set_locale(args: { locale: string }): Promise<boolean> {

@@ -11,6 +11,7 @@ import {
   ipc,
   type ConflictPolicy,
   type RestoreJobStatus,
+  type RestorePreset,
   type RestorePreviewSummary,
   type TrashCursor,
   type TrashItem,
@@ -103,10 +104,22 @@ export function BulkRestoreWindow({ locale, onClose, onToast }: BulkRestoreWindo
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
+  // Saved restore presets (schema v2)
+  const [presets, setPresets] = useState<RestorePreset[]>([]);
+  const [selectedPresetId, setSelectedPresetId] = useState("");
+  const [newPresetName, setNewPresetName] = useState("");
+
   // Dry-run & active job state
   const [previewing, setPreviewing] = useState(false);
   const [previewSummary, setPreviewSummary] = useState<RestorePreviewSummary | null>(null);
   const [activeJob, setActiveJob] = useState<RestoreJobStatus | null>(null);
+
+  useEffect(() => {
+    ipc
+      .restore_presets_list()
+      .then(setPresets)
+      .catch(() => setPresets([]));
+  }, []);
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
@@ -289,7 +302,61 @@ export function BulkRestoreWindow({ locale, onClose, onToast }: BulkRestoreWindo
     setMinBytesInput("");
     setMaxBytesInput("");
     setMissingOnly(false);
+    setSelectedPresetId("");
     if (scanId) void queryPage(scanId, null, true, {});
+  };
+
+  const handleLoadPreset = (presetId: string) => {
+    setSelectedPresetId(presetId);
+    const p = presets.find((x) => x.id === presetId);
+    if (!p) return;
+    if (p.sources.length > 0) setSelectedSources(p.sources);
+    setGlob(p.filter.glob ?? "");
+    const nextExts = p.filter.exts ?? [];
+    setSelectedExts(nextExts);
+    setExtChoices((prev) => Array.from(new Set([...prev, ...nextExts])));
+    setMinBytesInput(p.filter.min_bytes !== undefined ? String(p.filter.min_bytes) : "");
+    setMaxBytesInput(p.filter.max_bytes !== undefined ? String(p.filter.max_bytes) : "");
+    setMissingOnly(Boolean(p.filter.missing_only));
+    setDestOverride(p.dest_override ?? "");
+    const pol = p.conflict_policy as ConflictPolicy;
+    if (POLICIES.includes(pol)) setConflictPolicy(pol);
+    onToast(t(locale, "restore.presetBar.appliedToast", { name: p.name }));
+    if (scanId) void queryPage(scanId, null, true, p.filter);
+  };
+
+  const handleSavePreset = async () => {
+    const trimmed = newPresetName.trim();
+    if (!trimmed) return;
+    try {
+      const saved = await ipc.restore_preset_save({
+        input: {
+          name: trimmed,
+          sources: selectedSources,
+          filter: buildFilter(),
+          dest_override: destOverride.trim() || undefined,
+          conflict_policy: conflictPolicy,
+        },
+      });
+      setPresets((prev) => [saved, ...prev]);
+      setSelectedPresetId(saved.id);
+      setNewPresetName("");
+      onToast(t(locale, "restore.presetBar.savedToast", { name: saved.name }));
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const handleDeletePreset = async () => {
+    if (!selectedPresetId) return;
+    try {
+      await ipc.restore_preset_delete({ idOrName: selectedPresetId });
+      setPresets((prev) => prev.filter((p) => p.id !== selectedPresetId));
+      setSelectedPresetId("");
+      onToast(t(locale, "restore.presetBar.deletedToast"));
+    } catch (e) {
+      setError(String(e));
+    }
   };
 
   const handlePreview = async () => {
@@ -473,6 +540,49 @@ export function BulkRestoreWindow({ locale, onClose, onToast }: BulkRestoreWindo
       )}
 
       <section class="restore-toolbar" aria-label={t(locale, "restore.filtersTitle")}>
+        <div class="toolbar-row" aria-label={t(locale, "restore.presetBar.label")}>
+          <span class="section-title">{t(locale, "restore.presetBar.label")}:</span>
+          <select
+            class="select"
+            style={{ width: "200px" }}
+            aria-label={t(locale, "restore.presetBar.label")}
+            value={selectedPresetId}
+            onChange={(e) => handleLoadPreset((e.currentTarget as HTMLSelectElement).value)}
+          >
+            <option value="">{t(locale, "restore.presetBar.selectPlaceholder")}</option>
+            {presets.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+          {selectedPresetId && (
+            <button type="button" class="btn btn-sm btn-danger" onClick={() => void handleDeletePreset()}>
+              {t(locale, "restore.presetBar.deleteBtn")}
+            </button>
+          )}
+          <input
+            type="text"
+            class="input"
+            style={{ width: "160px", padding: "4px 8px" }}
+            placeholder={t(locale, "restore.presetBar.namePlaceholder")}
+            aria-label={t(locale, "restore.presetBar.namePlaceholder")}
+            value={newPresetName}
+            onInput={(e) => setNewPresetName((e.currentTarget as HTMLInputElement).value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void handleSavePreset();
+            }}
+          />
+          <button
+            type="button"
+            class="btn btn-sm"
+            disabled={!newPresetName.trim()}
+            onClick={() => void handleSavePreset()}
+          >
+            {t(locale, "restore.presetBar.saveBtn")}
+          </button>
+        </div>
+
         <div class="toolbar-row">
           <span class="section-title" style={{ marginRight: "2px" }}>
             {t(locale, "restore.sources")}:

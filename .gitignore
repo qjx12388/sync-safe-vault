@@ -24,6 +24,8 @@ dist/
 
 # OS / editor noise & local secrets
 .DS_Store
+__pycache__/
+*.pyc
 *.log
 .env
 .env.*
@@ -32,3 +34,7 @@ dist/
 *.pfx
 *.cer
 *.key
+
+# Synthetic frozen v1.0 golden test fixtures (MUST stay committed)
+!crates/sync-safe-core/tests/fixtures/golden_v1/manifest_v1.sqlite
+!crates/sync-safe-core/tests/fixtures/golden_v1/replica_test.key

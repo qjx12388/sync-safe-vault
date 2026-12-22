@@ -1,10 +1,20 @@
-use crate::config::{default_quota_for_path, valid_profile, StorePaths};
+use crate::config::{default_quota_for_path, now_ns, sync_parent_dir, valid_profile, StorePaths};
 use crate::error::{Result, SsvError};
 use crate::ipc_types::{
-    AlertRecord, ConflictRecord, RestoreJobStatus, SnapshotRecord, WatchAddRequest, WatchedRoot,
+    AlertRecord, ConflictRecord, RestoreJobStatus, RestorePreset, RestorePresetInput,
+    SnapshotRecord, TrashQueryFilter, WatchAddRequest, WatchedRoot,
 };
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use std::fs;
 use std::path::Path;
+
+/// Current additive v1.x SQLite manifest schema version.
+pub const CURRENT_SCHEMA_VERSION: i64 = 2;
+/// Any schema_version >= 200 represents an incompatible future major format;
+/// v1.x binaries MUST refuse to open or modify it non-destructively.
+pub const MIN_UNSUPPORTED_MAJOR_SCHEMA_VERSION: i64 = 200;
+/// `app_meta` key tracking the last replica scrub/verify timestamp (Unix ns).
+pub const REPLICA_LAST_VERIFIED_AT_META_KEY: &str = "replica_last_verified_at";
 
 pub const SCHEMA_SQL: &str = r#"
 PRAGMA journal_mode = WAL;
@@ -142,17 +152,165 @@ CREATE TABLE IF NOT EXISTS replica_multipart_uploads (
   content_hash_hex TEXT NOT NULL,
   updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS restore_presets (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  sources_json TEXT NOT NULL,
+  filter_json TEXT NOT NULL,
+  dest_override TEXT,
+  conflict_policy TEXT NOT NULL DEFAULT 'rename',
+  created_at INTEGER NOT NULL
+);
 "#;
+
+fn probe_existing_schema_version(db_path: &Path) -> Result<Option<i64>> {
+    if !db_path.exists() {
+        return Ok(None);
+    }
+    let len = fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
+    if len == 0 {
+        return Ok(None);
+    }
+    // Open strictly read-only first so refusing an incompatible future major schema
+    // never modifies database bytes, WAL/SHM sidecars, or metadata.
+    let conn = Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let has_meta: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'app_meta')",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+        != 0;
+    if !has_meta {
+        return Ok(None);
+    }
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM app_meta WHERE key = 'schema_version'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match raw {
+        Some(v) => {
+            let parsed = v.trim().parse::<i64>().map_err(|_| {
+                SsvError::IntegrityCheckFailed(format!("non-integer schema_version '{v}'"))
+            })?;
+            Ok(Some(parsed))
+        }
+        None => Ok(None),
+    }
+}
+
+fn create_pre_migration_backup(db_path: &Path, old_version: i64) -> Result<std::path::PathBuf> {
+    let parent = db_path
+        .parent()
+        .ok_or_else(|| SsvError::InvalidInput("manifest.sqlite has no parent directory".into()))?;
+    let file_name = db_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("manifest.sqlite");
+    let bak_path = parent.join(format!("{file_name}.bak-v{old_version}"));
+    let tmp_path = parent.join(format!(
+        ".tmp-{file_name}.bak-v{old_version}-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+
+    // Use VACUUM INTO on a read-only open when possible so even uncheckpointed WAL frames
+    // are captured consistently into a single self-contained backup file.
+    let vacuum_res = (|| -> Result<()> {
+        let ro = Connection::open_with_flags(
+            db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        let escaped = tmp_path.to_string_lossy().replace('\'', "''");
+        ro.execute_batch(&format!("VACUUM INTO '{escaped}';"))?;
+        Ok(())
+    })();
+
+    if vacuum_res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+        fs::copy(db_path, &tmp_path)?;
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))?;
+    }
+    if let Ok(f) = fs::File::open(&tmp_path) {
+        let _ = f.sync_all();
+    }
+    fs::rename(&tmp_path, &bak_path)?;
+    sync_parent_dir(parent);
+    Ok(bak_path)
+}
 
 pub fn open_db(db_path: &Path) -> Result<Connection> {
     if let Some(parent) = db_path.parent() {
-        std::fs::create_dir_all(parent)?;
+        fs::create_dir_all(parent)?;
     }
+
+    let existing_version = probe_existing_schema_version(db_path)?;
+    if let Some(v) = existing_version {
+        if v >= MIN_UNSUPPORTED_MAJOR_SCHEMA_VERSION {
+            return Err(SsvError::UnsupportedSchemaVersion {
+                found: v,
+                max_supported: CURRENT_SCHEMA_VERSION,
+            });
+        }
+        if v > 0 && v < CURRENT_SCHEMA_VERSION {
+            create_pre_migration_backup(db_path, v)?;
+        }
+    }
+
     let conn = Connection::open(db_path)?;
+    if let Some(v) = existing_version {
+        if v > 0 && v < CURRENT_SCHEMA_VERSION {
+            conn.execute_batch(
+                "PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA cache_size = -4000;",
+            )?;
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS replica_multipart_uploads (
+                   object_key TEXT PRIMARY KEY,
+                   upload_id TEXT NOT NULL,
+                   part_size INTEGER NOT NULL,
+                   total_bytes INTEGER NOT NULL,
+                   completed_parts_json TEXT NOT NULL DEFAULT '[]',
+                   content_hash_hex TEXT NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE IF NOT EXISTS restore_presets (
+                   id TEXT PRIMARY KEY,
+                   name TEXT NOT NULL,
+                   sources_json TEXT NOT NULL,
+                   filter_json TEXT NOT NULL,
+                   dest_override TEXT,
+                   conflict_policy TEXT NOT NULL DEFAULT 'rename',
+                   created_at INTEGER NOT NULL
+                 );",
+            )?;
+            tx.execute(
+                "INSERT INTO app_meta (key, value) VALUES ('schema_version', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![CURRENT_SCHEMA_VERSION.to_string()],
+            )?;
+            tx.commit()?;
+            conn.execute_batch(SCHEMA_SQL)?;
+            return Ok(conn);
+        }
+    }
+
     conn.execute_batch(SCHEMA_SQL)?;
     conn.execute(
-        "INSERT OR IGNORE INTO app_meta (key, value) VALUES ('schema_version', '1')",
-        [],
+        "INSERT OR IGNORE INTO app_meta (key, value) VALUES ('schema_version', ?1)",
+        params![CURRENT_SCHEMA_VERSION.to_string()],
     )?;
     Ok(conn)
 }
@@ -698,5 +856,93 @@ pub fn get_restore_job_status(conn: &Connection, job_id: &str) -> Result<Restore
         failed_items: row.7,
         skipped_items,
         created_at: row.8,
+    })
+}
+
+pub fn save_restore_preset(conn: &Connection, input: &RestorePresetInput) -> Result<RestorePreset> {
+    let name = input.name.trim();
+    if name.is_empty() {
+        return Err(SsvError::InvalidInput("preset name cannot be empty".into()));
+    }
+    let policy = input.conflict_policy.replace('-', "_");
+    if !matches!(
+        policy.as_str(),
+        "rename" | "skip" | "quarantine" | "overwrite_with_backup"
+    ) {
+        return Err(SsvError::InvalidInput(format!(
+            "invalid conflict_policy '{policy}'"
+        )));
+    }
+    let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
+    let created_at = now_ns();
+    let sources_json = serde_json::to_string(&input.sources)?;
+    let filter_json = serde_json::to_string(&input.filter)?;
+    let dest_override = input
+        .dest_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    conn.execute(
+        "INSERT INTO restore_presets (id, name, sources_json, filter_json, dest_override, conflict_policy, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            id,
+            name,
+            sources_json,
+            filter_json,
+            dest_override,
+            policy,
+            created_at
+        ],
+    )?;
+    get_restore_preset(conn, &id)
+}
+
+pub fn list_restore_presets(conn: &Connection) -> Result<Vec<RestorePreset>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, sources_json, filter_json, dest_override, conflict_policy, created_at
+         FROM restore_presets ORDER BY created_at DESC, name ASC",
+    )?;
+    let rows = stmt.query_map([], row_to_restore_preset)?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+pub fn get_restore_preset(conn: &Connection, id_or_name: &str) -> Result<RestorePreset> {
+    conn.query_row(
+        "SELECT id, name, sources_json, filter_json, dest_override, conflict_policy, created_at
+         FROM restore_presets WHERE id = ?1 OR name = ?1 ORDER BY created_at DESC LIMIT 1",
+        params![id_or_name],
+        row_to_restore_preset,
+    )
+    .optional()?
+    .ok_or_else(|| SsvError::NotFound(format!("restore preset '{id_or_name}'")))
+}
+
+pub fn delete_restore_preset(conn: &Connection, id_or_name: &str) -> Result<bool> {
+    let changed = conn.execute(
+        "DELETE FROM restore_presets WHERE id = ?1 OR name = ?1",
+        params![id_or_name],
+    )?;
+    Ok(changed > 0)
+}
+
+fn row_to_restore_preset(r: &rusqlite::Row<'_>) -> rusqlite::Result<RestorePreset> {
+    let sources_json: String = r.get(2)?;
+    let filter_json: String = r.get(3)?;
+    let sources: Vec<String> = serde_json::from_str(&sources_json).unwrap_or_default();
+    let filter: TrashQueryFilter = serde_json::from_str(&filter_json).unwrap_or_default();
+    Ok(RestorePreset {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        sources,
+        filter,
+        dest_override: r.get(4)?,
+        conflict_policy: r.get(5)?,
+        created_at: r.get(6)?,
     })
 }

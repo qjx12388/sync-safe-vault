@@ -1,0 +1,72 @@
+name: Chaos & Format Freeze CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  chaos-and-golden:
+    name: Golden vectors + 50-pt Chaos (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ubuntu-x64
+            os: ubuntu-latest
+          - name: macos-arm64
+            os: macos-14
+          - name: windows-x64
+            os: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Frozen golden vectors & schema migration tests
+        run: cargo test -p sync-safe-core --test golden_vectors -- --nocapture
+
+      - name: Standalone disaster recovery test (50 MiB + CJK + tamper failure)
+        run: cargo test -p sync-safe-core --test standalone_dr -- --nocapture
+
+      - name: 50-point SIGKILL / TerminateProcess chaos matrix
+        run: cargo test -p sync-safe-core --features chaos-test --test chaos_50pt -- --nocapture
+
+      - name: Build default release binaries & verify ZERO SSV_CHAOS_POINT symbols (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --workspace
+          for BIN in target/release/ssv target/release/ssvd; do
+            COUNT=$(strings "$BIN" | grep -c "SSV_CHAOS_POINT" || true)
+            echo "$BIN SSV_CHAOS_POINT count: $COUNT"
+            test "$COUNT" -eq 0
+          done
+          echo "OK: zero SSV_CHAOS_POINT symbols in default release binaries"
+
+      - name: Build default release binaries & verify ZERO SSV_CHAOS_POINT symbols (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo build --release --workspace
+          foreach ($bin in @("target/release/ssv.exe", "target/release/ssvd.exe")) {
+            $bytes = [System.IO.File]::ReadAllBytes($bin)
+            $text = [System.Text.Encoding]::ASCII.GetString($bytes)
+            $matches = ([regex]::Matches($text, "SSV_CHAOS_POINT")).Count
+            Write-Host "$bin SSV_CHAOS_POINT count: $matches"
+            if ($matches -ne 0) {
+              throw "Forbidden SSV_CHAOS_POINT symbol found in $bin!"
+            }
+          }
+          Write-Host "OK: zero SSV_CHAOS_POINT symbols in default release binaries"

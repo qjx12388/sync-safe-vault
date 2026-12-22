@@ -1,0 +1,47 @@
+{
+  "chunk_key_hex": "5827d0ec8e14452c3204b797526fcac74932b21c94ab466956f91ef41f81393f",
+  "format_spec": "FORMAT_SPEC.md v1.0.0",
+  "id_key_hex": "7bd7541e9e70db1b9f87837cfbdedb1c8ee79d4dd42176cf1baa133821cfde6c",
+  "kdf_context": "sync-safe-vault/v0.2/replica-kdf-v1",
+  "kdf_rounds": 20000,
+  "manifest_aad_domain": "ssv-replica-manifest-v1",
+  "manifest_key_hex": "f1f95c92066f1a64a380ac479f7aa1becb4ed781a9f8b0415c59e6ba5281f285",
+  "manifest_v1_sqlite": {
+    "file": "manifest_v1.sqlite",
+    "root_id": "root-golden1",
+    "schema_version": 1,
+    "snapshot_id": "snap-golden0001"
+  },
+  "master_key_hex": "2844f5fc989f0c531053ca49994ffe91808c682e0a8132f1f2239b27d93bdb2f",
+  "passphrase": "ssv-golden-v1-test-passphrase",
+  "salt_hex": "102132435465768798a9bacbdcedfe0f112233445566778899aabbccddeeff00",
+  "ssvc_raw": {
+    "blake3_hex": "ba6bc4e31b3a8eb20c685cd8beaa314c233cb8ed66126720b4c612e9bbe1e417",
+    "codec": 0,
+    "file": "ssvc_raw.chunk",
+    "raw_len": 55,
+    "stored_len": 65
+  },
+  "ssvc_zstd": {
+    "blake3_hex": "a33cffc6323b46680af7d5967aaa57f894af30c2cc5ff3fabd85e5ca7e765d21",
+    "codec": 1,
+    "file": "ssvc_zstd.chunk",
+    "raw_len": 2048,
+    "remote_id": "b1fa112d57982e64269b24fc40395c510835f23c341c47f572219725e29d8472",
+    "stored_len": 93
+  },
+  "ssve_chunk": {
+    "envelope_blake3_hex": "3ce776933ae0f1eaebcc2e9c3ca2e0ae504e2b3144c56a8c917cc38558c8485d",
+    "file": "ssve_chunk.ssve",
+    "len": 138
+  },
+  "ssve_manifest": {
+    "envelope_blake3_hex": "baf81c9c9dbd5155abc14cd46ca10748e5fda5ed1d34fcc2fcffbe39717b303f",
+    "file": "ssve_manifest.ssve",
+    "len": 1133,
+    "plaintext_blake3_hex": "c6dc2c133fac9d5aef12de324573bde2a9b652bbb2d58352c4a1debee288f423"
+  },
+  "subkey_chunk": "ssv/v2/chunk-aead",
+  "subkey_id": "ssv/v2/remote-id",
+  "subkey_manifest": "ssv/v2/manifest-aead"
+}

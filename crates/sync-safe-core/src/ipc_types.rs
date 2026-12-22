@@ -76,6 +76,17 @@ pub struct SnapshotFileDiff {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RootStorageUsage {
+    pub root_id: String,
+    pub path: String,
+    pub profile: String,
+    pub stored_bytes: i64,
+    pub raw_bytes: i64,
+    pub quota_bytes: i64,
+    pub snapshot_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SnapshotSummary {
     pub root_count: i64,
     pub snapshot_count: i64,
@@ -85,6 +96,8 @@ pub struct SnapshotSummary {
     pub total_stored_bytes: i64,
     pub dedup_ratio: f64,
     pub orphan_tmp_cleaned: usize,
+    #[serde(default)]
+    pub per_root_bytes: Vec<RootStorageUsage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -261,6 +274,28 @@ pub struct ReplicaConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RestorePreset {
+    pub id: String,
+    pub name: String,
+    pub sources: Vec<String>,
+    pub filter: TrashQueryFilter,
+    pub dest_override: Option<String>,
+    pub conflict_policy: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RestorePresetInput {
+    pub name: String,
+    pub sources: Vec<String>,
+    #[serde(default)]
+    pub filter: TrashQueryFilter,
+    pub dest_override: Option<String>,
+    #[serde(default = "default_conflict_policy")]
+    pub conflict_policy: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReplicaStatus {
     pub configured: bool,
     pub backend: Option<String>,
@@ -268,6 +303,8 @@ pub struct ReplicaStatus {
     pub key_present: bool,
     pub last_push_at: Option<i64>,
     pub last_verify_at: Option<i64>,
+    #[serde(default)]
+    pub last_verified_at: Option<i64>,
     pub last_verify_ok: Option<bool>,
     pub encryption: String,
     #[serde(default)]
@@ -311,6 +348,25 @@ pub struct ReplicaVerifyReport {
     pub target_path: String,
     pub manifest_ok: bool,
     pub chunks_checked: usize,
+    pub chunks_ok: usize,
+    pub corrupted_chunks: Vec<String>,
+    pub missing_chunks: Vec<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StandaloneRecoverReport {
+    pub ok: bool,
+    pub backend: String,
+    pub target_path: String,
+    pub dest: String,
+    pub verify_all: bool,
+    pub snapshots_selected: Vec<String>,
+    pub snapshots_recovered: usize,
+    pub files_recovered: usize,
+    pub files_failed: usize,
+    pub bytes_recovered: u64,
+    pub chunks_verified: usize,
     pub chunks_ok: usize,
     pub corrupted_chunks: Vec<String>,
     pub missing_chunks: Vec<String>,

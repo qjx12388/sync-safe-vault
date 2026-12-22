@@ -1,5 +1,6 @@
+use crate::chaos_point;
 use crate::chunk_store::ChunkStore;
-use crate::config::{disk_space_for_path, now_ns};
+use crate::config::{disk_space_for_path, now_ns, sync_parent_dir};
 use crate::conflict::quarantine_collision_bytes;
 use crate::db::get_restore_job_status;
 use crate::error::{Result, SsvError};
@@ -212,6 +213,7 @@ pub fn execute_restore_job(
         "UPDATE restore_jobs SET status = 'running' WHERE id = ?1",
         params![job_id],
     )?;
+    chaos_point!("restore_01");
 
     let batch_size = 64usize;
     let mut processed_this_run = 0usize;
@@ -253,6 +255,7 @@ pub fn execute_restore_job(
         if pending_rows.is_empty() {
             break;
         }
+        chaos_point!("restore_02");
 
         // Pre-resolve snapshot chunk hashes on the coordinator thread (no DB sharing needed across workers).
         let mut work_items = Vec::with_capacity(pending_rows.len());
@@ -297,6 +300,7 @@ pub fn execute_restore_job(
             }
         }
 
+        chaos_point!("restore_03");
         // Execute file I/O in parallel across bounded worker threads.
         let outcomes = run_batch_parallel(
             store,
@@ -306,6 +310,7 @@ pub fn execute_restore_job(
             &work_items,
             worker_count,
         );
+        chaos_point!("restore_08");
 
         // Persist batch outcomes atomically into SQLite.
         let tx = conn.unchecked_transaction()?;
@@ -341,7 +346,9 @@ pub fn execute_restore_job(
             "UPDATE restore_jobs SET done_items = ?1, failed_items = ?2 WHERE id = ?3",
             params![done_items, failed_items, job_id],
         )?;
+        chaos_point!("restore_09");
         tx.commit()?;
+        chaos_point!("restore_10");
 
         processed_this_run += work_items.len();
     }
@@ -482,6 +489,7 @@ fn restore_single_item(
             err: e.to_string(),
         };
     }
+    chaos_point!("restore_04");
 
     let tmp_path = parent.join(format!(".ssv-restore-{job_id}-{}.tmp", item.item_id));
     let write_res = match &item.payload {
@@ -508,6 +516,8 @@ fn restore_single_item(
             err: e.to_string(),
         };
     }
+    sync_parent_dir(parent);
+    chaos_point!("restore_07");
 
     WorkOutcome::Done {
         item_id: item.item_id,
@@ -535,7 +545,9 @@ fn copy_and_verify(src: &Path, tmp_dst: &Path) -> Result<()> {
         copied = copied.saturating_add(n as u64);
     }
     let f = writer.into_inner().map_err(|e| e.into_error())?;
+    chaos_point!("restore_05");
     f.sync_all()?;
+    chaos_point!("restore_06");
     if copied != src_len {
         return Err(SsvError::Corruption(format!(
             "byte length mismatch restoring {}: expected {src_len}, wrote {copied}",
@@ -555,7 +567,9 @@ fn write_chunks_and_verify(
     let mut writer = BufWriter::new(f);
     let (_bytes, actual_hash) = store.restore_chunks_to_writer(chunk_hashes, &mut writer)?;
     let f = writer.into_inner().map_err(|e| e.into_error())?;
+    chaos_point!("restore_05");
     f.sync_all()?;
+    chaos_point!("restore_06");
     if *expected_blake3 != [0u8; 32] && actual_hash != *expected_blake3 {
         return Err(SsvError::Corruption("restored snapshot file BLAKE3 mismatch".into()));
     }

@@ -9,6 +9,9 @@ default = []
 # Opt-in pure-Rust HTTP/TLS BYO cloud replica (S3, Cloudflare R2, WebDAV).
 # Default builds contain ZERO HTTP/TLS dependencies.
 s3-replica = ["dep:ureq", "dep:rustls", "dep:hmac", "dep:sha2", "dep:quick-xml", "dep:url"]
+# Opt-in deterministic 50-point SIGKILL/TerminateProcess fault-injection hooks.
+# MUST remain strictly excluded from default and release builds.
+chaos-test = []
 
 [dependencies]
 base64.workspace = true

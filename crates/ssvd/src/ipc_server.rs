@@ -5,8 +5,9 @@ use std::time::Instant;
 use sync_safe_core::config::{now_ns, SsvConfig, StorePaths};
 use sync_safe_core::conflict::{diff_conflict, preview_merge_conflict, resolve_conflict};
 use sync_safe_core::db::{
-    ack_alert, add_watched_root, get_restore_job_status, list_alerts, list_conflicts,
-    list_snapshots, list_watched_roots, remove_watched_root, snooze_root, update_root_quota,
+    ack_alert, add_watched_root, delete_restore_preset, get_restore_job_status, list_alerts,
+    list_conflicts, list_restore_presets, list_snapshots, list_watched_roots, remove_watched_root,
+    save_restore_preset, snooze_root, update_root_quota,
 };
 use sync_safe_core::diagnostics::export_diagnostics_with_context;
 use sync_safe_core::doctor::run_doctor;
@@ -15,8 +16,8 @@ use sync_safe_core::ipc_transport::{
     read_frame_async, write_frame_async, IpcListener, IpcStream,
 };
 use sync_safe_core::ipc_types::{
-    DashboardState, RestorePreviewSpec, RpcRequest, RpcResponse, TrashCursor, TrashQueryFilter,
-    WatchAddRequest,
+    DashboardState, RestorePresetInput, RestorePreviewSpec, RpcRequest, RpcResponse, TrashCursor,
+    TrashQueryFilter, WatchAddRequest,
 };
 use sync_safe_core::license::{activate_license, load_license_status};
 use sync_safe_core::replica::{
@@ -369,6 +370,22 @@ fn dispatch_inner(
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| anyhow::anyhow!("missing job_id"))?;
             Ok(serde_json::to_value(get_restore_job_status(&conn, job_id)?)?)
+        }
+        "restore.presets_list" => Ok(serde_json::to_value(list_restore_presets(&conn)?)?),
+        "restore.preset_save" => {
+            let input: RestorePresetInput = serde_json::from_value(params.clone())?;
+            Ok(serde_json::to_value(save_restore_preset(&conn, &input)?)?)
+        }
+        "restore.preset_delete" => {
+            let id_or_name = params
+                .get("id_or_name")
+                .or_else(|| params.get("id"))
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| anyhow::anyhow!("missing id_or_name"))?;
+            Ok(serde_json::to_value(delete_restore_preset(
+                &conn,
+                id_or_name,
+            )?)?)
         }
         "conflicts.list" => {
             let open_only = params

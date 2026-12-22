@@ -1,10 +1,14 @@
+use crate::chaos_point;
 use crate::chunk_store::ChunkStore;
 use crate::config::{atomic_write_bytes, hex_decode_32, hex_encode, now_ns, sync_parent_dir, StorePaths};
-use crate::db::{get_meta, list_snapshots_all_paginated, list_watched_roots, set_meta};
+use crate::db::{
+    get_meta, list_snapshots_all_paginated, list_watched_roots, set_meta,
+    REPLICA_LAST_VERIFIED_AT_META_KEY,
+};
 use crate::error::{Result, SsvError};
 use crate::ipc_types::{
     ReplicaConfig, ReplicaPullReport, ReplicaPushReport, ReplicaStatus, ReplicaVerifyReport,
-    SnapshotRecord, WatchedRoot,
+    SnapshotRecord, StandaloneRecoverReport, WatchedRoot,
 };
 use crate::snapshot::{recompute_chunk_ref_counts, restore_file_from_entry};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
@@ -512,29 +516,36 @@ pub fn resolve_replica_keys(
 pub fn get_replica_status(conn: &Connection, paths: &StorePaths) -> Result<ReplicaStatus> {
     let key_present = paths.replica_key_file.exists();
     let remote_feature_enabled = cfg!(feature = "s3-replica");
+    let meta_last_verified = get_meta(conn, REPLICA_LAST_VERIFIED_AT_META_KEY)?
+        .and_then(|v| v.parse::<i64>().ok());
     match load_replica_config(conn)? {
-        Some(cfg) => Ok(ReplicaStatus {
-            configured: true,
-            backend: Some(cfg.backend),
-            target_path: Some(cfg.target_path),
-            key_present,
-            last_push_at: cfg.last_push_at,
-            last_verify_at: cfg.last_verify_at,
-            last_verify_ok: cfg.last_verify_ok,
-            encryption: "XChaCha20-Poly1305 (SSVE v1, BLAKE3 KDF, chunk-hash AAD)".to_string(),
-            endpoint: cfg.endpoint,
-            bucket: cfg.bucket,
-            region: cfg.region,
-            prefix: cfg.prefix,
-            remote_feature_enabled,
-        }),
+        Some(cfg) => {
+            let last_verify_at = cfg.last_verify_at.or(meta_last_verified);
+            Ok(ReplicaStatus {
+                configured: true,
+                backend: Some(cfg.backend),
+                target_path: Some(cfg.target_path),
+                key_present,
+                last_push_at: cfg.last_push_at,
+                last_verify_at,
+                last_verified_at: last_verify_at,
+                last_verify_ok: cfg.last_verify_ok,
+                encryption: "XChaCha20-Poly1305 (SSVE v1, BLAKE3 KDF, chunk-hash AAD)".to_string(),
+                endpoint: cfg.endpoint,
+                bucket: cfg.bucket,
+                region: cfg.region,
+                prefix: cfg.prefix,
+                remote_feature_enabled,
+            })
+        }
         None => Ok(ReplicaStatus {
             configured: false,
             backend: None,
             target_path: None,
             key_present,
             last_push_at: None,
-            last_verify_at: None,
+            last_verify_at: meta_last_verified,
+            last_verified_at: meta_last_verified,
             last_verify_ok: None,
             encryption: "XChaCha20-Poly1305 (SSVE v1, BLAKE3 KDF, chunk-hash AAD)".to_string(),
             endpoint: None,
@@ -600,6 +611,7 @@ pub fn push_replica_streaming(
     writer.write_all(b",\"snapshots\":")?;
     serde_json::to_writer(&mut writer, &snapshots)?;
     writer.write_all(b",\"chunks\":[")?;
+    chaos_point!("replica_01");
 
     let mut chunks_uploaded = 0usize;
     let mut chunks_skipped = 0usize;
@@ -650,7 +662,9 @@ pub fn push_replica_streaming(
                 let ssvc_bytes = store.read_encoded_chunk(&hash)?;
                 let envelope = encrypt_envelope(&keys.chunk_key, &hash, &ssvc_bytes)?;
                 bytes_uploaded = bytes_uploaded.saturating_add(envelope.len() as u64);
+                chaos_point!("replica_02");
                 backend.put_object(&rkey, &envelope)?;
+                chaos_point!("replica_03");
                 chunks_uploaded += 1;
             }
 
@@ -745,6 +759,7 @@ pub fn push_replica_streaming(
 
     let env_len = manifest_env.len() as u64;
     bytes_uploaded = bytes_uploaded.saturating_add(env_len);
+    chaos_point!("replica_04");
     if env_len > MULTIPART_THRESHOLD_BYTES {
         let env_path = new_temp_replica_path("manifest-ssve");
         let _env_guard = TempFileGuard(env_path.clone());
@@ -761,6 +776,7 @@ pub fn push_replica_streaming(
         let mut cursor = std::io::Cursor::new(&manifest_env);
         backend.put_stream(REPLICA_MANIFEST_KEY, &mut cursor, env_len)?;
     }
+    chaos_point!("replica_05");
 
     if let Some(mut cfg) = load_replica_config(conn)? {
         cfg.last_push_at = Some(now_ns());
@@ -1103,19 +1119,30 @@ pub fn verify_replica_streaming(
 
 fn record_verify(conn: Option<&Connection>, ok: bool) {
     if let Some(c) = conn {
+        let ts = now_ns();
+        let _ = set_meta(c, REPLICA_LAST_VERIFIED_AT_META_KEY, &ts.to_string());
         if let Ok(Some(mut cfg)) = load_replica_config(c) {
-            cfg.last_verify_at = Some(now_ns());
+            cfg.last_verify_at = Some(ts);
             cfg.last_verify_ok = Some(ok);
             let _ = save_replica_config(c, &cfg);
         }
     }
 }
 
-fn verify_ssvc_blake3(expected_hash: &[u8; 32], encoded: &[u8]) -> Result<()> {
+fn decode_ssvc_verified(expected_hash: &[u8; 32], encoded: &[u8]) -> Result<Vec<u8>> {
     use crate::chunk_store::{CODEC_RAW, CODEC_ZSTD, SSVC_HEADER_LEN, SSVC_MAGIC, SSVC_VERSION};
     use crate::config::CHUNK_MAX_BYTES;
-    if encoded.len() < SSVC_HEADER_LEN || &encoded[0..4] != SSVC_MAGIC || encoded[4] != SSVC_VERSION {
-        return Err(SsvError::Corruption("invalid SSVC envelope".into()));
+    if encoded.len() < SSVC_HEADER_LEN {
+        return Err(SsvError::Corruption("truncated SSVC header".into()));
+    }
+    if &encoded[0..4] != SSVC_MAGIC {
+        return Err(SsvError::Corruption("bad SSVC magic".into()));
+    }
+    if encoded[4] != SSVC_VERSION {
+        return Err(SsvError::Corruption(format!(
+            "unsupported SSVC version: {}",
+            encoded[4]
+        )));
     }
     let codec = encoded[5];
     let raw_len = u32::from_le_bytes([encoded[6], encoded[7], encoded[8], encoded[9]]) as usize;
@@ -1124,10 +1151,406 @@ fn verify_ssvc_blake3(expected_hash: &[u8; 32], encoded: &[u8]) -> Result<()> {
         CODEC_RAW => payload.to_vec(),
         CODEC_ZSTD => zstd::bulk::decompress(payload, raw_len.max(CHUNK_MAX_BYTES as usize))
             .map_err(|e| SsvError::Corruption(format!("zstd decode failed: {e}")))?,
-        _ => return Err(SsvError::Corruption("unknown SSVC codec".into())),
+        other => {
+            return Err(SsvError::Corruption(format!(
+                "unknown SSVC codec: {other}"
+            )))
+        }
     };
-    if raw.len() != raw_len || blake3::hash(&raw).as_bytes() != expected_hash {
-        return Err(SsvError::Corruption("BLAKE3 mismatch".into()));
+    if raw.len() != raw_len {
+        return Err(SsvError::Corruption(format!(
+            "SSVC raw_len mismatch: expected {raw_len}, got {}",
+            raw.len()
+        )));
     }
-    Ok(())
+    if blake3::hash(&raw).as_bytes() != expected_hash {
+        return Err(SsvError::Corruption("SSVC BLAKE3 mismatch".into()));
+    }
+    Ok(raw)
+}
+
+fn verify_ssvc_blake3(expected_hash: &[u8; 32], encoded: &[u8]) -> Result<()> {
+    decode_ssvc_verified(expected_hash, encoded).map(|_| ())
+}
+
+fn sanitize_recover_rel_path(raw: &str) -> Result<PathBuf> {
+    let normalized = raw.replace('\\', "/");
+    let without_drive = if normalized.len() >= 2
+        && normalized.as_bytes()[0].is_ascii_alphabetic()
+        && normalized.as_bytes()[1] == b':'
+    {
+        &normalized[2..]
+    } else {
+        normalized.as_str()
+    };
+    let mut out = PathBuf::new();
+    for seg in without_drive.trim_start_matches('/').split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            return Err(SsvError::InvalidInput(format!(
+                "unsafe path traversal in manifest entry '{raw}'"
+            )));
+        }
+        out.push(seg);
+    }
+    if out.as_os_str().is_empty() {
+        return Err(SsvError::InvalidInput(format!(
+            "empty relative path in manifest entry '{raw}'"
+        )));
+    }
+    Ok(out)
+}
+
+/// Standalone disaster recovery directly from an `SSVE` v1 replica.
+/// Requires ZERO prior `manifest.sqlite`, ZERO daemon, ZERO GUI, and ZERO license key.
+/// Streams `SSVE -> AEAD -> SSVC -> BLAKE3 -> fsync -> atomic rename` into `dest`.
+pub fn recover_standalone(
+    backend: &dyn StreamingReplicaBackend,
+    keys: &ReplicaKeys,
+    dest: &Path,
+    snapshot_selector: &str,
+    all_snapshots: bool,
+    verify_all: bool,
+) -> Result<StandaloneRecoverReport> {
+    let env_path = new_temp_replica_path("dr-manifest");
+    let _env_guard = TempFileGuard(env_path.clone());
+    let fetch_res = (|| -> Result<Vec<u8>> {
+        let mut out = BufWriter::new(File::create(&env_path)?);
+        backend.get_stream(REPLICA_MANIFEST_KEY, &mut out)?;
+        out.flush()?;
+        Ok(fs::read(&env_path)?)
+    })();
+
+    let m_env = match fetch_res {
+        Ok(b) => b,
+        Err(e) => {
+            return Ok(StandaloneRecoverReport {
+                ok: false,
+                backend: backend.backend_kind().to_string(),
+                target_path: backend.target_label(),
+                dest: dest.to_string_lossy().to_string(),
+                verify_all,
+                snapshots_selected: Vec::new(),
+                snapshots_recovered: 0,
+                files_recovered: 0,
+                files_failed: 0,
+                bytes_recovered: 0,
+                chunks_verified: 0,
+                chunks_ok: 0,
+                corrupted_chunks: Vec::new(),
+                missing_chunks: vec![REPLICA_MANIFEST_KEY.to_string()],
+                error: Some(format!("failed to fetch manifest: {e}")),
+            });
+        }
+    };
+
+    let m_aad = manifest_aad();
+    let m_plain = match decrypt_envelope(&keys.manifest_key, &m_aad, &m_env) {
+        Ok(p) => p,
+        Err(e) => {
+            return Ok(StandaloneRecoverReport {
+                ok: false,
+                backend: backend.backend_kind().to_string(),
+                target_path: backend.target_label(),
+                dest: dest.to_string_lossy().to_string(),
+                verify_all,
+                snapshots_selected: Vec::new(),
+                snapshots_recovered: 0,
+                files_recovered: 0,
+                files_failed: 0,
+                bytes_recovered: 0,
+                chunks_verified: 0,
+                chunks_ok: 0,
+                corrupted_chunks: vec![REPLICA_MANIFEST_KEY.to_string()],
+                missing_chunks: Vec::new(),
+                error: Some(format!("manifest decrypt/auth failed: {e}")),
+            });
+        }
+    };
+    drop(m_env);
+    let manifest: ReplicaManifest = serde_json::from_slice(&m_plain)?;
+    drop(m_plain);
+
+    let mut chunk_index: HashMap<&str, &str> = HashMap::with_capacity(manifest.chunks.len());
+    for ch in &manifest.chunks {
+        chunk_index.insert(ch.hash_hex.as_str(), ch.remote_id.as_str());
+    }
+
+    let mut chunks_verified = 0usize;
+    let mut chunks_ok = 0usize;
+    let mut corrupted_set: HashSet<String> = HashSet::new();
+    let mut missing_set: HashSet<String> = HashSet::new();
+    let mut verified_chunks_cache: HashSet<String> = HashSet::new();
+
+    if verify_all {
+        for ch in &manifest.chunks {
+            chunks_verified += 1;
+            let hash = match hex_decode_32(&ch.hash_hex) {
+                Ok(h) => h,
+                Err(_) => {
+                    corrupted_set.insert(ch.remote_id.clone());
+                    continue;
+                }
+            };
+            let rkey = remote_chunk_key(&ch.remote_id);
+            match backend.get_object(&rkey) {
+                Err(_) => {
+                    missing_set.insert(ch.remote_id.clone());
+                }
+                Ok(env) => match decrypt_envelope(&keys.chunk_key, &hash, &env)
+                    .and_then(|ssvc| verify_ssvc_blake3(&hash, &ssvc))
+                {
+                    Ok(()) => {
+                        chunks_ok += 1;
+                        verified_chunks_cache.insert(ch.hash_hex.clone());
+                    }
+                    Err(_) => {
+                        corrupted_set.insert(ch.remote_id.clone());
+                    }
+                },
+            }
+        }
+    }
+
+    // Select target snapshot(s).
+    let selected: Vec<&SnapshotRecord> = if all_snapshots {
+        manifest.snapshots.iter().collect()
+    } else if snapshot_selector.eq_ignore_ascii_case("latest") {
+        let mut latest_by_root: HashMap<&str, &SnapshotRecord> = HashMap::new();
+        for s in &manifest.snapshots {
+            if s.reason == "conflict_preserve" {
+                continue;
+            }
+            latest_by_root
+                .entry(s.root_id.as_str())
+                .and_modify(|cur| {
+                    if s.created_at > cur.created_at {
+                        *cur = s;
+                    }
+                })
+                .or_insert(s);
+        }
+        let mut vals: Vec<&SnapshotRecord> = latest_by_root.into_values().collect();
+        vals.sort_by(|a, b| a.id.cmp(&b.id));
+        vals
+    } else {
+        match manifest.snapshots.iter().find(|s| s.id == snapshot_selector) {
+            Some(s) => vec![s],
+            None => {
+                return Ok(StandaloneRecoverReport {
+                    ok: false,
+                    backend: backend.backend_kind().to_string(),
+                    target_path: backend.target_label(),
+                    dest: dest.to_string_lossy().to_string(),
+                    verify_all,
+                    snapshots_selected: Vec::new(),
+                    snapshots_recovered: 0,
+                    files_recovered: 0,
+                    files_failed: 0,
+                    bytes_recovered: 0,
+                    chunks_verified,
+                    chunks_ok,
+                    corrupted_chunks: corrupted_set.into_iter().collect(),
+                    missing_chunks: missing_set.into_iter().collect(),
+                    error: Some(format!("snapshot '{snapshot_selector}' not found in replica manifest")),
+                });
+            }
+        }
+    };
+
+    fs::create_dir_all(dest)?;
+    let multi_root_latest = !all_snapshots && snapshot_selector.eq_ignore_ascii_case("latest") && selected.len() > 1;
+    let selected_ids: Vec<String> = selected.iter().map(|s| s.id.clone()).collect();
+    let mut entries_by_snap: HashMap<&str, Vec<&ReplicaFileEntry>> = HashMap::new();
+    for fe in &manifest.file_entries {
+        if !fe.is_deleted {
+            entries_by_snap.entry(fe.snapshot_id.as_str()).or_default().push(fe);
+        }
+    }
+
+    let mut files_recovered = 0usize;
+    let mut files_failed = 0usize;
+    let mut bytes_recovered = 0u64;
+    let mut snapshots_recovered = 0usize;
+    let mut first_error: Option<String> = None;
+
+    for snap in &selected {
+        let snap_base = if all_snapshots {
+            dest.join(&snap.id)
+        } else if multi_root_latest {
+            dest.join(&snap.root_id)
+        } else {
+            dest.to_path_buf()
+        };
+        let mut snap_ok = true;
+
+        if let Some(entries) = entries_by_snap.get(snap.id.as_str()) {
+            for fe in entries {
+                let rel = match sanitize_recover_rel_path(&fe.rel_path) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        files_failed += 1;
+                        snap_ok = false;
+                        if first_error.is_none() {
+                            first_error = Some(e.to_string());
+                        }
+                        continue;
+                    }
+                };
+                let target_path = snap_base.join(rel);
+                let parent = match target_path.parent() {
+                    Some(p) => p,
+                    None => {
+                        files_failed += 1;
+                        snap_ok = false;
+                        continue;
+                    }
+                };
+                if let Err(e) = fs::create_dir_all(parent) {
+                    files_failed += 1;
+                    snap_ok = false;
+                    if first_error.is_none() {
+                        first_error = Some(e.to_string());
+                    }
+                    continue;
+                }
+                let expected_file_hash = match hex_decode_32(&fe.file_blake3_hex) {
+                    Ok(h) => h,
+                    Err(e) => {
+                        files_failed += 1;
+                        snap_ok = false;
+                        if first_error.is_none() {
+                            first_error = Some(e.to_string());
+                        }
+                        continue;
+                    }
+                };
+
+                let tmp_path = parent.join(format!(".ssv-dr-{}.tmp", uuid::Uuid::new_v4().simple()));
+                let write_res: Result<u64> = (|| {
+                    let f = File::create(&tmp_path)?;
+                    let mut writer = BufWriter::new(f);
+                    let mut file_hasher = blake3::Hasher::new();
+                    let mut written = 0u64;
+
+                    for ch_hex in &fe.chunk_hashes_hex {
+                        let ch_hash = hex_decode_32(ch_hex)?;
+                        let remote_id = match chunk_index.get(ch_hex.as_str()) {
+                            Some(id) => (*id).to_string(),
+                            None => derive_remote_chunk_id(&keys.id_key, &ch_hash),
+                        };
+                        let rkey = remote_chunk_key(&remote_id);
+                        let env = match backend.get_object(&rkey) {
+                            Ok(bytes) => bytes,
+                            Err(e) => {
+                                missing_set.insert(remote_id.clone());
+                                return Err(e);
+                            }
+                        };
+                        let raw = match decrypt_envelope(&keys.chunk_key, &ch_hash, &env)
+                            .and_then(|ssvc| decode_ssvc_verified(&ch_hash, &ssvc))
+                        {
+                            Ok(r) => r,
+                            Err(e) => {
+                                corrupted_set.insert(remote_id.clone());
+                                return Err(e);
+                            }
+                        };
+                        if !verified_chunks_cache.contains(ch_hex) {
+                            chunks_verified += 1;
+                            chunks_ok += 1;
+                            verified_chunks_cache.insert(ch_hex.clone());
+                        }
+                        file_hasher.update(&raw);
+                        writer.write_all(&raw)?;
+                        written = written.saturating_add(raw.len() as u64);
+                    }
+
+                    let inner = writer.into_inner().map_err(|e| e.into_error())?;
+                    inner.sync_all()?;
+
+                    let actual_file_hash = *file_hasher.finalize().as_bytes();
+                    if actual_file_hash != expected_file_hash {
+                        return Err(SsvError::Corruption(format!(
+                            "file BLAKE3 mismatch for '{}'",
+                            fe.rel_path
+                        )));
+                    }
+                    if written != fe.size_bytes.max(0) as u64 {
+                        return Err(SsvError::Corruption(format!(
+                            "file size mismatch for '{}': expected {}, got {}",
+                            fe.rel_path, fe.size_bytes, written
+                        )));
+                    }
+                    Ok(written)
+                })();
+
+                match write_res {
+                    Ok(written) => {
+                        if let Err(e) = fs::rename(&tmp_path, &target_path) {
+                            let _ = fs::remove_file(&tmp_path);
+                            files_failed += 1;
+                            snap_ok = false;
+                            if first_error.is_none() {
+                                first_error = Some(e.to_string());
+                            }
+                        } else {
+                            sync_parent_dir(parent);
+                            files_recovered += 1;
+                            bytes_recovered = bytes_recovered.saturating_add(written);
+                        }
+                    }
+                    Err(e) => {
+                        let _ = fs::remove_file(&tmp_path);
+                        files_failed += 1;
+                        snap_ok = false;
+                        if first_error.is_none() {
+                            first_error = Some(e.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        if snap_ok {
+            snapshots_recovered += 1;
+        }
+    }
+
+    let mut corrupted_chunks: Vec<String> = corrupted_set.into_iter().collect();
+    corrupted_chunks.sort();
+    let mut missing_chunks: Vec<String> = missing_set.into_iter().collect();
+    missing_chunks.sort();
+    let ok = files_failed == 0 && corrupted_chunks.is_empty() && missing_chunks.is_empty();
+    let error = if ok {
+        None
+    } else {
+        first_error.or_else(|| {
+            Some(format!(
+                "disaster recovery integrity failure: {} files failed, {} corrupted chunks, {} missing chunks",
+                files_failed,
+                corrupted_chunks.len(),
+                missing_chunks.len()
+            ))
+        })
+    };
+
+    Ok(StandaloneRecoverReport {
+        ok,
+        backend: backend.backend_kind().to_string(),
+        target_path: backend.target_label(),
+        dest: dest.to_string_lossy().to_string(),
+        verify_all,
+        snapshots_selected: selected_ids,
+        snapshots_recovered,
+        files_recovered,
+        files_failed,
+        bytes_recovered,
+        chunks_verified,
+        chunks_ok,
+        corrupted_chunks,
+        missing_chunks,
+        error,
+    })
 }

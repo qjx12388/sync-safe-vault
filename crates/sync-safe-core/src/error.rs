@@ -59,6 +59,9 @@ pub enum SsvError {
 
     #[error("Optional feature required: {0}")]
     FeatureRequired(String),
+
+    #[error("Unsupported schema version {found} (binary supports v1.x up to schema {max_supported}; refusing to modify database)")]
+    UnsupportedSchemaVersion { found: i64, max_supported: i64 },
 }
 
 pub type Result<T> = std::result::Result<T, SsvError>;

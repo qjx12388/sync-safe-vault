@@ -7,7 +7,14 @@ import {
   type Locale,
   type MessageKey,
 } from "../i18n";
-import type { AlertRecord, DashboardState, DoctorReport, WatchHealth } from "../ipc";
+import type {
+  AlertRecord,
+  DashboardState,
+  DoctorReport,
+  ReplicaStatus,
+  SnapshotSummary,
+  WatchHealth,
+} from "../ipc";
 import {
   AlertOctagonIcon,
   AlertTriangleIcon,
@@ -36,6 +43,9 @@ interface TrayPopoverProps {
   locale: Locale;
   isPreview: boolean;
   busy: boolean;
+  replicaStatus: ReplicaStatus | null;
+  verifyingReplica: boolean;
+  snapshotSummary: SnapshotSummary | null;
   doctorReport: DoctorReport | null;
   doctorLoading: boolean;
   onCloseDoctor: () => void;
@@ -44,6 +54,7 @@ interface TrayPopoverProps {
   onOpenOnboarding: () => void;
   onOpenSettings: () => void;
   onRunDoctor: () => void;
+  onVerifyReplica: () => void;
   onOpenFdaSettings: () => void;
   onTogglePause: () => void;
   onToggleLocale: () => void;
@@ -54,6 +65,9 @@ interface TrayPopoverProps {
   onAckAlert: (alertId: string) => void;
   onQuit: () => void;
 }
+
+const ROOT_COLORS = ["#0d9488", "#2563eb", "#d97706", "#7c3aed", "#db2777", "#475569"];
+const THIRTY_DAYS_NS = 30 * 24 * 3600 * 1e9;
 
 function healthVisual(state: string): {
   pillClass: string;
@@ -126,6 +140,9 @@ export function TrayPopover({
   locale,
   isPreview,
   busy,
+  replicaStatus,
+  verifyingReplica,
+  snapshotSummary,
   doctorReport,
   doctorLoading,
   onCloseDoctor,
@@ -134,6 +151,7 @@ export function TrayPopover({
   onOpenOnboarding,
   onOpenSettings,
   onRunDoctor,
+  onVerifyReplica,
   onOpenFdaSettings,
   onTogglePause,
   onToggleLocale,
@@ -303,6 +321,122 @@ export function TrayPopover({
               <div class={`bar-fill ${quotaBarClass}`} style={{ width: `${Math.max(quotaRatio > 0 ? 1.5 : 0, quotaRatio)}%` }} />
             </div>
           </div>
+
+          {snapshotSummary?.per_root_bytes && snapshotSummary.per_root_bytes.length > 0 && (
+            <div style={{ marginTop: "8px" }} aria-label={t(locale, "tray.storageBreakdown")}>
+              <div style={{ fontSize: "10.5px", color: "var(--text-muted)", marginBottom: "4px" }}>
+                {t(locale, "tray.storageBreakdown")}
+              </div>
+              <div
+                style={{
+                  display: "flex",
+                  height: "6px",
+                  borderRadius: "999px",
+                  overflow: "hidden",
+                  background: "var(--bg-hover)",
+                  gap: "1px",
+                }}
+              >
+                {(() => {
+                  const total = snapshotSummary.per_root_bytes.reduce(
+                    (acc, r) => acc + Math.max(0, r.stored_bytes),
+                    0,
+                  );
+                  if (total <= 0) return null;
+                  return snapshotSummary.per_root_bytes.map((r, idx) => {
+                    const pct = (Math.max(0, r.stored_bytes) / total) * 100;
+                    if (pct <= 0) return null;
+                    return (
+                      <div
+                        key={r.root_id}
+                        title={`${basename(r.path)}: ${formatBytes(r.stored_bytes)} (${pct.toFixed(1)}%)`}
+                        style={{
+                          width: `${pct}%`,
+                          background: ROOT_COLORS[idx % ROOT_COLORS.length],
+                        }}
+                      />
+                    );
+                  });
+                })()}
+              </div>
+              <div
+                style={{
+                  display: "flex",
+                  flexWrap: "wrap",
+                  gap: "6px 10px",
+                  marginTop: "5px",
+                  fontSize: "10px",
+                  color: "var(--text-secondary)",
+                }}
+              >
+                {snapshotSummary.per_root_bytes.map((r, idx) => (
+                  <span key={r.root_id} style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                    <span
+                      style={{
+                        width: "7px",
+                        height: "7px",
+                        borderRadius: "2px",
+                        background: ROOT_COLORS[idx % ROOT_COLORS.length],
+                        display: "inline-block",
+                      }}
+                    />
+                    <span>{basename(r.path)}</span>
+                    <span class="tabular" style={{ color: "var(--text-muted)" }}>
+                      {formatBytes(r.stored_bytes)}
+                    </span>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {replicaStatus?.configured && (() => {
+            const lastTs = replicaStatus.last_verified_at ?? replicaStatus.last_verify_at;
+            const nowNs = Date.now() * 1e6;
+            const overdue = lastTs === null || lastTs === undefined || nowNs - lastTs > THIRTY_DAYS_NS;
+            const failed = replicaStatus.last_verify_ok === false;
+            const pillCls = failed ? "pill-critical" : overdue ? "pill-warning" : "pill-ok";
+            const statusText = failed
+              ? t(locale, "tray.replicaScrub.failed")
+              : lastTs === null || lastTs === undefined
+                ? t(locale, "tray.replicaScrub.never")
+                : overdue
+                  ? t(locale, "tray.replicaScrub.overdue")
+                  : t(locale, "tray.replicaScrub.ok", { age: formatRelativeAge(locale, lastTs) });
+            return (
+              <div
+                style={{
+                  marginTop: "8px",
+                  padding: "6px 8px",
+                  borderRadius: "var(--radius-sm)",
+                  background: "var(--bg-subtle)",
+                  border: "1px solid var(--border)",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: "6px",
+                }}
+                aria-live="polite"
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: "6px", minWidth: 0 }}>
+                  <span style={{ fontSize: "10.5px", fontWeight: 600 }}>
+                    {t(locale, "tray.replicaScrub.title")}
+                  </span>
+                  <span class={`pill pill-mini ${pillCls}`}>{statusText}</span>
+                </div>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  disabled={verifyingReplica || busy}
+                  onClick={onVerifyReplica}
+                >
+                  {verifyingReplica
+                    ? t(locale, "tray.replicaScrub.verifying")
+                    : t(locale, "tray.replicaScrub.verifyBtn")}
+                </button>
+              </div>
+            );
+          })()}
         </section>
 
         {openAlerts.length > 0 && alertsExpanded && (

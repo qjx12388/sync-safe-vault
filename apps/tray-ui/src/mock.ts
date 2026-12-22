@@ -7,10 +7,15 @@ import type {
   DashboardState,
   DoctorReport,
   LicenseStatus,
+  ReplicaStatus,
+  ReplicaVerifyReport,
   RestoreJobStatus,
+  RestorePreset,
+  RestorePresetInput,
   RestorePreviewSpec,
   RestorePreviewSummary,
   SnapshotRecord,
+  SnapshotSummary,
   TrashCursor,
   TrashItem,
   TrashQueryFilter,
@@ -166,6 +171,31 @@ const conflictDiffs: Record<string, ConflictDiff> = {
 };
 
 const TRASH_EXTS = [".md", ".canvas", ".pdf", ".png", ".yaml", ".docx", ".mp4", ".zip"];
+let restorePresets: RestorePreset[] = [
+  {
+    id: "preset-md-recent",
+    name: "Obsidian Markdown (.md)",
+    sources: ["macos_trash", "snapshot_diff"],
+    filter: { exts: [".md", ".canvas"] },
+    dest_override: null,
+    conflict_policy: "rename",
+    created_at: Date.now() * 1e6 - 86400_000 * 1e6,
+  },
+];
+
+let mockReplicaStatus: ReplicaStatus = {
+  configured: true,
+  backend: "local_dir",
+  target_path: "/Volumes/NAS/ssv-replica",
+  key_present: true,
+  last_push_at: (Date.now() - 86400_000 * 2) * 1e6,
+  last_verify_at: (Date.now() - 86400_000 * 35) * 1e6,
+  last_verified_at: (Date.now() - 86400_000 * 35) * 1e6,
+  last_verify_ok: true,
+  encryption: "XChaCha20-Poly1305 (SSVE v1, BLAKE3 KDF, chunk-hash AAD)",
+  remote_feature_enabled: false,
+};
+
 let cachedScan: { scan_id: string; items: TrashItem[]; total_bytes: number } | null = null;
 const jobs = new Map<string, RestoreJobStatus & { timer?: number }>();
 
@@ -569,17 +599,75 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     case "license_status":
       return license as T;
     case "replica_status":
-      return {
-        configured: false,
-        backend: null,
-        target_path: null,
-        key_present: false,
-        last_push_at: null,
-        last_verify_at: null,
-        last_verify_ok: null,
-        encryption: "XChaCha20-Poly1305 (SSVE v1, BLAKE3 KDF, chunk-hash AAD)",
-        remote_feature_enabled: false,
-      } as T;
+      return { ...mockReplicaStatus } as T;
+    case "replica_verify": {
+      const ts = Date.now() * 1e6;
+      mockReplicaStatus = {
+        ...mockReplicaStatus,
+        last_verify_at: ts,
+        last_verified_at: ts,
+        last_verify_ok: true,
+      };
+      const rep: ReplicaVerifyReport = {
+        ok: true,
+        backend: mockReplicaStatus.backend ?? "local_dir",
+        target_path: mockReplicaStatus.target_path ?? "",
+        manifest_ok: true,
+        chunks_checked: 128,
+        chunks_ok: 128,
+        corrupted_chunks: [],
+        missing_chunks: [],
+        error: null,
+      };
+      return rep as T;
+    }
+    case "snapshot_status": {
+      const totalStored = healthList.reduce((acc, h) => acc + h.store_bytes, 0);
+      const summary: SnapshotSummary = {
+        root_count: healthList.length,
+        snapshot_count: healthList.reduce((acc, h) => acc + h.snapshot_count, 0),
+        pinned_count: 2,
+        chunk_count: 1420,
+        total_raw_bytes: Math.floor(totalStored * 1.45),
+        total_stored_bytes: totalStored,
+        dedup_ratio: 1.45,
+        orphan_tmp_cleaned: 0,
+        per_root_bytes: healthList.map((h) => ({
+          root_id: h.root_id,
+          path: h.path,
+          profile: h.profile,
+          stored_bytes: h.store_bytes,
+          raw_bytes: Math.floor(h.store_bytes * 1.45),
+          quota_bytes: h.quota_bytes,
+          snapshot_count: h.snapshot_count,
+        })),
+      };
+      return summary as T;
+    }
+    case "restore_presets_list":
+      return [...restorePresets] as T;
+    case "restore_preset_save": {
+      const input = args?.input as RestorePresetInput;
+      const saved: RestorePreset = {
+        id: `preset-${Date.now()}`,
+        name: input.name,
+        sources: input.sources,
+        filter: input.filter ?? {},
+        dest_override: input.dest_override ?? null,
+        conflict_policy: input.conflict_policy ?? "rename",
+        created_at: Date.now() * 1e6,
+      };
+      restorePresets = [saved, ...restorePresets];
+      return saved as T;
+    }
+    case "restore_preset_delete": {
+      const idOrName = String(args?.idOrName ?? "");
+      const before = restorePresets.length;
+      restorePresets = restorePresets.filter((p) => p.id !== idOrName && p.name !== idOrName);
+      return (restorePresets.length < before) as T;
+    }
+    case "consume_initial_deep_link":
+      return null as T;
     case "license_activate": {
       const key = String(args?.key ?? "").trim();
       if (!key.startsWith("SSV1.") || key.split(".").length !== 3) {

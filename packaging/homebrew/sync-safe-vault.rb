@@ -1,13 +1,13 @@
 cask "sync-safe-vault" do
-  version "0.5.0"
+  version "1.0.0"
 
   on_arm do
-    sha256 :no_check # Replace with SHA-256 from v0.3.0 SHA256SUMS.txt at release cut
+    sha256 :no_check # Replace with SHA-256 from v1.0.0 SHA256SUMS.txt at release cut
     url "https://github.com/qjx12388/sync-safe-vault/releases/download/v#{version}/SyncSafeVault-#{version}-arm64.dmg"
   end
 
   on_intel do
-    sha256 :no_check # Replace with SHA-256 from v0.3.0 SHA256SUMS.txt at release cut
+    sha256 :no_check # Replace with SHA-256 from v1.0.0 SHA256SUMS.txt at release cut
     url "https://github.com/qjx12388/sync-safe-vault/releases/download/v#{version}/SyncSafeVault-#{version}-x86_64.dmg"
   end
 

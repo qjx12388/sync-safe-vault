@@ -1,3 +1,4 @@
+pub mod chaos;
 pub mod chunk_store;
 pub mod config;
 pub mod conflict;

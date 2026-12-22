@@ -1,3 +1,4 @@
+use crate::chaos_point;
 use crate::config::{
     hex_encode, is_precompressed_ext, sync_parent_dir, CHUNK_AVG_BYTES, CHUNK_MAX_BYTES,
     CHUNK_MIN_BYTES,
@@ -80,6 +81,7 @@ impl ChunkStore {
         if max_single_file_bytes > 0 && expected_size > max_single_file_bytes as u64 {
             return Ok(None); // caller logs oversize_skipped warning without crash/truncation
         }
+        chaos_point!("chunk_01");
 
         let file = open_shared_read(file_path)?;
         let skip_compress = is_precompressed_ext(rel_path_hint);
@@ -107,12 +109,15 @@ impl ChunkStore {
             CHUNK_AVG_BYTES,
             CHUNK_MAX_BYTES,
         );
+        chaos_point!("chunk_02");
 
         for chunk_res in cdc {
             let chunk = chunk_res.map_err(|e| SsvError::Io(io::Error::other(e.to_string())))?;
             let data = &chunk.data;
+            chaos_point!("chunk_03");
             total_size = total_size.saturating_add(data.len() as u64);
             file_hasher.update(data);
+            chaos_point!("chunk_04");
             let stored = self.put_chunk(conn, data, skip_compress)?;
             if stored.newly_written {
                 new_chunks_written += 1;
@@ -171,6 +176,7 @@ impl ChunkStore {
         let raw_len = u32::try_from(raw.len())
             .map_err(|_| SsvError::InvalidInput("chunk exceeds u32 length".into()))?;
         let target = self.chunk_path(&hash);
+        chaos_point!("chunk_05");
 
         let existing: Option<(i64, i64, i64)> = conn
             .query_row(
@@ -179,6 +185,7 @@ impl ChunkStore {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
+        chaos_point!("chunk_06");
 
         if let Some((codec, rlen, slen)) = existing {
             if target.exists() {
@@ -208,6 +215,7 @@ impl ChunkStore {
                 (CODEC_RAW, Vec::new())
             }
         };
+        chaos_point!("chunk_07");
 
         let payload: &[u8] = if codec == CODEC_ZSTD {
             &payload_owned
@@ -219,6 +227,7 @@ impl ChunkStore {
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)?;
         }
+        chaos_point!("chunk_08");
 
         // Atomic temp + fsync + rename inside chunks root so crash sweep catches orphans.
         let tmp_path = self
@@ -226,18 +235,24 @@ impl ChunkStore {
             .join(format!(".tmp-{}", uuid::Uuid::new_v4().simple()));
         {
             let f = File::create(&tmp_path)?;
+            chaos_point!("chunk_09");
             let mut w = BufWriter::new(f);
             w.write_all(SSVC_MAGIC)?;
             w.write_all(&[SSVC_VERSION, codec])?;
             w.write_all(&raw_len.to_le_bytes())?;
+            chaos_point!("chunk_10");
             w.write_all(payload)?;
+            chaos_point!("chunk_11");
             let f = w.into_inner().map_err(|e| e.into_error())?;
             f.sync_all()?;
         }
+        chaos_point!("chunk_12");
         fs::rename(&tmp_path, &target)?;
+        chaos_point!("chunk_13");
         if let Some(parent) = target.parent() {
             sync_parent_dir(parent);
         }
+        chaos_point!("chunk_14");
 
         conn.execute(
             "INSERT INTO chunks (hash, codec, raw_len, stored_len, ref_count, tombstoned_at)
@@ -249,6 +264,7 @@ impl ChunkStore {
                tombstoned_at = NULL",
             params![&hash[..], codec as i64, raw_len as i64, stored_len as i64],
         )?;
+        chaos_point!("chunk_15");
 
         Ok(StoredChunkMeta {
             hash,
