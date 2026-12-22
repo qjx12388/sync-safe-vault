@@ -32,7 +32,7 @@ type View = "popover" | "restore" | "conflicts" | "onboarding";
 function parseConflictDeepLink(raw: string | null | undefined): string | null | undefined {
   if (!raw) return undefined;
   const trimmed = raw.trim();
-  const match = trimmed.match(/^sync-safe-vault:\/\/conflicts(?:\/([^/?#]+))?/i);
+  const match = trimmed.match(/^(?:sync-safe-vault:\/\/|#)?conflicts(?:\/([^/?#]+))?/i);
   if (!match) return undefined;
   return match[1] ? decodeURIComponent(match[1]) : null;
 }
@@ -96,7 +96,9 @@ export function App() {
         const qsLink = new URLSearchParams(window.location.search).get("deep_link");
         const hashLink = window.location.hash.startsWith("#sync-safe-vault://")
           ? window.location.hash.slice(1)
-          : null;
+          : window.location.hash.startsWith("#conflicts")
+            ? window.location.hash
+            : null;
         if (qsLink || hashLink) {
           applyDeepLink(qsLink ?? hashLink);
         } else {
@@ -119,10 +121,20 @@ export function App() {
       const detail = (ev as CustomEvent<string>).detail;
       applyDeepLink(detail);
     };
+    const onHashChange = () => {
+      const h = window.location.hash;
+      if (h.startsWith("#sync-safe-vault://")) {
+        applyDeepLink(h.slice(1));
+      } else if (h.startsWith("#conflicts")) {
+        applyDeepLink(h);
+      }
+    };
     window.addEventListener("ssv-deep-link", onDeepLink);
+    window.addEventListener("hashchange", onHashChange);
     return () => {
       window.clearInterval(interval);
       window.removeEventListener("ssv-deep-link", onDeepLink);
+      window.removeEventListener("hashchange", onHashChange);
     };
   }, [refreshState, applyDeepLink]);
 

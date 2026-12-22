@@ -1410,7 +1410,15 @@ fn main() -> Result<()> {
             let encoded = serde_json::to_string_pretty(&bundle)?;
             if let Some(p) = out {
                 std::fs::write(&p, &encoded)?;
-                println!("Diagnostics bundle written to {}", p.display());
+                print_output(
+                    cli.json,
+                    &serde_json::json!({
+                        "ok": true,
+                        "path": p.display().to_string(),
+                        "bytes": encoded.len()
+                    }),
+                    || println!("Diagnostics bundle written to {}", p.display()),
+                )?;
             } else {
                 println!("{encoded}");
             }
