@@ -111,6 +111,83 @@ pub fn default_macos_trash_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// Pure cross-platform helper converting Windows paths of length >= 248 chars
+/// (UTF-16 code units or Unicode chars) to extended-length `\\?\` syntax.
+pub fn normalize_windows_long_path(path: &str) -> String {
+    if path.starts_with(r"\\?\") {
+        return path.to_string();
+    }
+    let long_enough = path.chars().count() >= 248 || path.encode_utf16().count() >= 248;
+    if !long_enough {
+        return path.to_string();
+    }
+    let win_sep = path.replace('/', r"\");
+    if let Some(unc_tail) = win_sep.strip_prefix(r"\\") {
+        if !unc_tail.starts_with('?') && !unc_tail.starts_with('.') {
+            return format!(r"\\?\UNC\{unc_tail}");
+        }
+        return path.to_string();
+    }
+    let bytes = win_sep.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && bytes[2] == b'\\'
+    {
+        return format!(r"\\?\{win_sep}");
+    }
+    path.to_string()
+}
+
+/// Enumerates readable Windows fixed-drive `$Recycle.Bin\<SID>` directories.
+#[cfg(windows)]
+pub fn default_windows_recycle_dirs() -> Vec<PathBuf> {
+    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+    const DRIVE_FIXED: u32 = 3;
+
+    let mut dirs = Vec::new();
+    let mask = unsafe { GetLogicalDrives() };
+    let current_sid = crate::ipc_transport::current_user_sid_string().ok();
+
+    for idx in 0..26u8 {
+        if (mask & (1u32 << idx)) == 0 {
+            continue;
+        }
+        let letter = (b'A' + idx) as char;
+        let root_str = format!("{letter}:\\");
+        let root_wide: Vec<u16> = root_str.encode_utf16().chain(std::iter::once(0)).collect();
+        let dtype = unsafe { GetDriveTypeW(root_wide.as_ptr()) };
+        if dtype != DRIVE_FIXED {
+            continue;
+        }
+        let rb_root = PathBuf::from(format!("{letter}:\\$Recycle.Bin"));
+        if !rb_root.is_dir() {
+            continue;
+        }
+        if let Some(ref sid) = current_sid {
+            let own = rb_root.join(sid);
+            if own.is_dir() && fs::read_dir(&own).is_ok() {
+                dirs.push(PathBuf::from(normalize_windows_long_path(
+                    &own.to_string_lossy(),
+                )));
+            }
+        }
+        if let Ok(entries) = fs::read_dir(&rb_root) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if !p.is_dir() {
+                    continue;
+                }
+                let norm = PathBuf::from(normalize_windows_long_path(&p.to_string_lossy()));
+                if !dirs.contains(&norm) && fs::read_dir(&norm).is_ok() {
+                    dirs.push(norm);
+                }
+            }
+        }
+    }
+    dirs
+}
+
 pub fn trash_accessible() -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -120,7 +197,11 @@ pub fn trash_accessible() -> bool {
         }
         false
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        !default_windows_recycle_dirs().is_empty()
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         true
     }
@@ -150,11 +231,42 @@ pub fn scan_sources(conn: &Connection, sources: &[String]) -> Result<TrashScanRe
 
         for src in sources {
             if src == "trash" || src == "mac_trash" {
-                for dir in default_macos_trash_dirs() {
-                    let (n, b, m) = index_mac_trash_dir(&mut stmt, &scan_id, &dir)?;
-                    total_items += n;
-                    total_bytes += b;
-                    missing_payloads += m;
+                #[cfg(windows)]
+                {
+                    if src == "trash" {
+                        for dir in default_windows_recycle_dirs() {
+                            let (n, b, m) = index_win_recycle_dir(&mut stmt, &scan_id, &dir)?;
+                            total_items += n;
+                            total_bytes += b;
+                            missing_payloads += m;
+                        }
+                    } else {
+                        for dir in default_macos_trash_dirs() {
+                            let (n, b, m) = index_mac_trash_dir(&mut stmt, &scan_id, &dir)?;
+                            total_items += n;
+                            total_bytes += b;
+                            missing_payloads += m;
+                        }
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    for dir in default_macos_trash_dirs() {
+                        let (n, b, m) = index_mac_trash_dir(&mut stmt, &scan_id, &dir)?;
+                        total_items += n;
+                        total_bytes += b;
+                        missing_payloads += m;
+                    }
+                }
+            } else if src == "win_recycle" {
+                #[cfg(windows)]
+                {
+                    for dir in default_windows_recycle_dirs() {
+                        let (n, b, m) = index_win_recycle_dir(&mut stmt, &scan_id, &dir)?;
+                        total_items += n;
+                        total_bytes += b;
+                        missing_payloads += m;
+                    }
                 }
             } else if let Some(dir_str) = src.strip_prefix("mac_trash:") {
                 let (n, b, m) = index_mac_trash_dir(&mut stmt, &scan_id, Path::new(dir_str))?;
@@ -259,14 +371,19 @@ fn index_win_recycle_dir(
     scan_id: &str,
     dir: &Path,
 ) -> Result<(i64, i64, i64)> {
-    if !dir.exists() {
+    #[cfg(windows)]
+    let eff_dir = PathBuf::from(normalize_windows_long_path(&dir.to_string_lossy()));
+    #[cfg(not(windows))]
+    let eff_dir = dir.to_path_buf();
+
+    if !eff_dir.exists() {
         return Ok((0, 0, 0));
     }
     let mut items = 0i64;
     let mut bytes = 0i64;
     let mut missing = 0i64;
 
-    let entries = fs::read_dir(dir)?;
+    let entries = fs::read_dir(&eff_dir)?;
     for entry in entries.flatten() {
         let fname = entry.file_name().to_string_lossy().to_string();
         if !fname.starts_with("$I") {
@@ -281,9 +398,19 @@ fn index_win_recycle_dir(
             Ok(m) => m,
             Err(_) => continue,
         };
-        let r_path = dir.join(format!("$R{suffix}"));
-        let (payload_ref, confidence) = if r_path.exists() {
-            (r_path.to_string_lossy().to_string(), "exact")
+        let r_path = eff_dir.join(format!("$R{suffix}"));
+        let r_path_norm = {
+            #[cfg(windows)]
+            {
+                PathBuf::from(normalize_windows_long_path(&r_path.to_string_lossy()))
+            }
+            #[cfg(not(windows))]
+            {
+                r_path
+            }
+        };
+        let (payload_ref, confidence) = if r_path_norm.exists() {
+            (r_path_norm.to_string_lossy().to_string(), "exact")
         } else {
             missing += 1;
             ("payload_missing".to_string(), "missing")
@@ -547,4 +674,34 @@ pub fn extract_ext(path: &str) -> Option<String> {
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase())
         .filter(|s| !s.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_long_path_normalization() {
+        let short = r"C:\Users\Alice\note.md";
+        assert_eq!(normalize_windows_long_path(short), short);
+
+        let long_drive = format!(r"C:\Users\Alice\{}\note.md", "segment_".repeat(35));
+        assert!(long_drive.chars().count() >= 248);
+        assert_eq!(
+            normalize_windows_long_path(&long_drive),
+            format!(r"\\?\{long_drive}")
+        );
+
+        let already = format!(r"\\?\{long_drive}");
+        assert_eq!(normalize_windows_long_path(&already), already);
+
+        let long_unc = format!(r"\\fileserver\share\{}\draft.json", "nested_".repeat(38));
+        assert_eq!(
+            normalize_windows_long_path(&long_unc),
+            format!(r"\\?\UNC\{}", &long_unc[2..])
+        );
+
+        let long_fwd = format!("C:/Users/Alice/{}/note.md", "folder_".repeat(38));
+        assert!(normalize_windows_long_path(&long_fwd).starts_with(r"\\?\C:\Users\Alice\"));
+    }
 }

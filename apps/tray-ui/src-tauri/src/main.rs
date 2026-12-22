@@ -1,5 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod login_item;
+
+use login_item::LoginItemStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use sync_safe_core::config::{now_ns, SsvConfig, StorePaths};
@@ -7,6 +10,7 @@ use sync_safe_core::conflict::{diff_conflict, preview_merge_conflict, resolve_co
 use sync_safe_core::db::{get_restore_job_status, open_store_db};
 use sync_safe_core::doctor::run_doctor;
 use sync_safe_core::health::{get_all_health, SystemProbeEnv};
+use sync_safe_core::ipc_transport::{active_ipc_transport, send_rpc_request};
 use sync_safe_core::ipc_types::{
     AlertRecord, ConflictDiff, ConflictMergePreview, ConflictRecord, DashboardState, DoctorReport,
     LicenseStatus, RestoreJobStatus, RestorePreviewSpec, RestorePreviewSummary, SnapshotRecord,
@@ -45,13 +49,47 @@ impl AppState {
     }
 }
 
+/// Attempts to delegate a command to the running `ssvd` daemon over the
+/// owner-only IPC transport (Unix 0600 socket or Windows Named Pipe).
+/// Returns `None` when `ssvd` is unreachable so callers fall back seamlessly
+/// to embedded `sync-safe-core`.
+fn try_daemon_rpc<T: serde::de::DeserializeOwned>(
+    paths: &StorePaths,
+    method: &str,
+    params: serde_json::Value,
+) -> Option<Result<T, String>> {
+    let resp = match send_rpc_request(paths, method, params)? {
+        Ok(r) => r,
+        Err(_) => return None,
+    };
+    if let Some(err) = resp.error {
+        return Some(Err(format!("ssvd RPC error {}: {}", err.code, err.message)));
+    }
+    let val = resp.result.unwrap_or(serde_json::Value::Null);
+    match serde_json::from_value(val) {
+        Ok(parsed) => Some(Ok(parsed)),
+        Err(e) => Some(Err(format!("ssvd RPC decode error: {e}"))),
+    }
+}
+
 #[tauri::command]
 fn get_dashboard_state(state: State<'_, Arc<AppState>>) -> Result<DashboardState, String> {
+    if let Some(res) = try_daemon_rpc::<DashboardState>(
+        &state.paths,
+        "dashboard.state",
+        serde_json::json!({}),
+    ) {
+        return res;
+    }
     let conn = open_store_db(&state.paths).map_err(|e| e.to_string())?;
     let probe = SystemProbeEnv;
     let health = get_all_health(&conn, &probe).map_err(|e| e.to_string())?;
-    let open_alerts = sync_safe_core::db::list_alerts(&conn, true).map_err(|e| e.to_string())?.len() as i64;
-    let open_conflicts = sync_safe_core::db::list_conflicts(&conn, true).map_err(|e| e.to_string())?.len() as i64;
+    let open_alerts = sync_safe_core::db::list_alerts(&conn, true)
+        .map_err(|e| e.to_string())?
+        .len() as i64;
+    let open_conflicts = sync_safe_core::db::list_conflicts(&conn, true)
+        .map_err(|e| e.to_string())?
+        .len() as i64;
     let total_store_bytes: i64 = conn
         .query_row("SELECT COALESCE(SUM(stored_len), 0) FROM chunks", [], |r| {
             r.get(0)
@@ -77,6 +115,11 @@ fn get_dashboard_state(state: State<'_, Arc<AppState>>) -> Result<DashboardState
 
 #[tauri::command]
 fn get_health_all(state: State<'_, Arc<AppState>>) -> Result<Vec<WatchHealth>, String> {
+    if let Some(res) =
+        try_daemon_rpc::<Vec<WatchHealth>>(&state.paths, "health.get_all", serde_json::json!({}))
+    {
+        return res;
+    }
     let conn = open_store_db(&state.paths).map_err(|e| e.to_string())?;
     get_all_health(&conn, &SystemProbeEnv).map_err(|e| e.to_string())
 }
@@ -88,27 +131,36 @@ fn add_watch_root(
     profile: String,
     heartbeat_glob: Option<String>,
 ) -> Result<WatchedRoot, String> {
+    let req = WatchAddRequest {
+        path,
+        profile,
+        heartbeat_glob,
+        ignore_globs: None,
+        disconnect_threshold_sec: None,
+        burst_delete_count: None,
+        burst_window_sec: None,
+        quota_bytes: None,
+        max_single_file_bytes: Some(0),
+        include_large_media: None,
+    };
+    if let Ok(params) = serde_json::to_value(&req) {
+        if let Some(res) = try_daemon_rpc::<WatchedRoot>(&state.paths, "watch.add", params) {
+            return res;
+        }
+    }
     let conn = open_store_db(&state.paths).map_err(|e| e.to_string())?;
-    sync_safe_core::db::add_watched_root(
-        &conn,
-        &WatchAddRequest {
-            path,
-            profile,
-            heartbeat_glob,
-            ignore_globs: None,
-            disconnect_threshold_sec: None,
-            burst_delete_count: None,
-            burst_window_sec: None,
-            quota_bytes: None,
-            max_single_file_bytes: Some(0),
-            include_large_media: None,
-        },
-    )
-    .map_err(|e| e.to_string())
+    sync_safe_core::db::add_watched_root(&conn, &req).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn remove_watch_root(state: State<'_, Arc<AppState>>, id: String) -> Result<bool, String> {
+    if let Some(res) = try_daemon_rpc::<bool>(
+        &state.paths,
+        "watch.remove",
+        serde_json::json!({ "id": id }),
+    ) {
+        return res;
+    }
     let conn = open_store_db(&state.paths).map_err(|e| e.to_string())?;
     sync_safe_core::db::remove_watched_root(&conn, &id).map_err(|e| e.to_string())
 }
@@ -120,6 +172,17 @@ fn create_snapshot(
     reason: Option<String>,
     pin: Option<bool>,
 ) -> Result<SnapshotRecord, String> {
+    if let Some(res) = try_daemon_rpc::<SnapshotRecord>(
+        &state.paths,
+        "snapshot.create",
+        serde_json::json!({
+            "root_id": root_id,
+            "reason": reason.as_deref().unwrap_or("manual"),
+            "pin": pin.unwrap_or(false),
+        }),
+    ) {
+        return res;
+    }
     let conn = open_store_db(&state.paths).map_err(|e| e.to_string())?;
     let ignores = state
         .cfg
@@ -143,18 +206,43 @@ fn create_snapshot(
 
 #[tauri::command]
 fn list_alerts(state: State<'_, Arc<AppState>>, open_only: bool) -> Result<Vec<AlertRecord>, String> {
+    if let Some(res) = try_daemon_rpc::<Vec<AlertRecord>>(
+        &state.paths,
+        "alerts.list",
+        serde_json::json!({ "open_only": open_only }),
+    ) {
+        return res;
+    }
     let conn = open_store_db(&state.paths).map_err(|e| e.to_string())?;
     sync_safe_core::db::list_alerts(&conn, open_only).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn ack_alert(state: State<'_, Arc<AppState>>, id: String) -> Result<bool, String> {
+    if let Some(res) = try_daemon_rpc::<bool>(
+        &state.paths,
+        "alerts.ack",
+        serde_json::json!({ "id": id }),
+    ) {
+        return res;
+    }
     let conn = open_store_db(&state.paths).map_err(|e| e.to_string())?;
     sync_safe_core::db::ack_alert(&conn, &id, now_ns()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn snooze_root(state: State<'_, Arc<AppState>>, root_id: String, seconds: i64) -> Result<bool, String> {
+fn snooze_root(
+    state: State<'_, Arc<AppState>>,
+    root_id: String,
+    seconds: i64,
+) -> Result<bool, String> {
+    if let Some(res) = try_daemon_rpc::<bool>(
+        &state.paths,
+        "alerts.snooze",
+        serde_json::json!({ "root_id": root_id, "seconds": seconds }),
+    ) {
+        return res;
+    }
     let conn = open_store_db(&state.paths).map_err(|e| e.to_string())?;
     sync_safe_core::db::snooze_root(&conn, &root_id, now_ns() + seconds.saturating_mul(1_000_000_000))
         .map_err(|e| e.to_string())
@@ -165,12 +253,19 @@ fn trash_scan_start(
     state: State<'_, Arc<AppState>>,
     sources: Vec<String>,
 ) -> Result<TrashScanResult, String> {
-    let conn = open_store_db(&state.paths).map_err(|e| e.to_string())?;
     let eff_sources = if sources.is_empty() {
         vec!["trash".to_string()]
     } else {
         sources
     };
+    if let Some(res) = try_daemon_rpc::<TrashScanResult>(
+        &state.paths,
+        "trash.scan_start",
+        serde_json::json!({ "sources": eff_sources }),
+    ) {
+        return res;
+    }
+    let conn = open_store_db(&state.paths).map_err(|e| e.to_string())?;
     scan_sources(&conn, &eff_sources).map_err(|e| e.to_string())
 }
 
@@ -182,6 +277,18 @@ fn trash_query(
     cursor: Option<TrashCursor>,
     limit: usize,
 ) -> Result<TrashQueryResponse, String> {
+    if let Some(res) = try_daemon_rpc::<TrashQueryResponse>(
+        &state.paths,
+        "trash.query",
+        serde_json::json!({
+            "scan_id": scan_id,
+            "filters": filters,
+            "cursor": cursor,
+            "limit": limit,
+        }),
+    ) {
+        return res;
+    }
     let conn = open_store_db(&state.paths).map_err(|e| e.to_string())?;
     query_trash(&conn, &scan_id, &filters, cursor.as_ref(), limit).map_err(|e| e.to_string())
 }
@@ -191,12 +298,26 @@ fn restore_preview(
     state: State<'_, Arc<AppState>>,
     spec: RestorePreviewSpec,
 ) -> Result<RestorePreviewSummary, String> {
+    if let Ok(params) = serde_json::to_value(&spec) {
+        if let Some(res) =
+            try_daemon_rpc::<RestorePreviewSummary>(&state.paths, "restore.preview", params)
+        {
+            return res;
+        }
+    }
     let conn = open_store_db(&state.paths).map_err(|e| e.to_string())?;
     preview_restore(&conn, &spec).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn restore_start(state: State<'_, Arc<AppState>>, job_id: String) -> Result<RestoreJobStatus, String> {
+    if let Some(res) = try_daemon_rpc::<RestoreJobStatus>(
+        &state.paths,
+        "restore.start",
+        serde_json::json!({ "job_id": job_id }),
+    ) {
+        return res;
+    }
     let conn = open_store_db(&state.paths).map_err(|e| e.to_string())?;
     let workers = state.cfg.lock().unwrap().default_workers;
     execute_restore_job(&conn, &state.store, &job_id, workers, None, None).map_err(|e| e.to_string())
@@ -204,12 +325,26 @@ fn restore_start(state: State<'_, Arc<AppState>>, job_id: String) -> Result<Rest
 
 #[tauri::command]
 fn restore_pause(state: State<'_, Arc<AppState>>, job_id: String) -> Result<RestoreJobStatus, String> {
+    if let Some(res) = try_daemon_rpc::<RestoreJobStatus>(
+        &state.paths,
+        "restore.pause",
+        serde_json::json!({ "job_id": job_id }),
+    ) {
+        return res;
+    }
     let conn = open_store_db(&state.paths).map_err(|e| e.to_string())?;
     pause_restore_job(&conn, &job_id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn restore_resume(state: State<'_, Arc<AppState>>, job_id: String) -> Result<RestoreJobStatus, String> {
+    if let Some(res) = try_daemon_rpc::<RestoreJobStatus>(
+        &state.paths,
+        "restore.resume",
+        serde_json::json!({ "job_id": job_id }),
+    ) {
+        return res;
+    }
     let conn = open_store_db(&state.paths).map_err(|e| e.to_string())?;
     let workers = state.cfg.lock().unwrap().default_workers;
     execute_restore_job(&conn, &state.store, &job_id, workers, None, None).map_err(|e| e.to_string())
@@ -217,12 +352,26 @@ fn restore_resume(state: State<'_, Arc<AppState>>, job_id: String) -> Result<Res
 
 #[tauri::command]
 fn restore_cancel(state: State<'_, Arc<AppState>>, job_id: String) -> Result<RestoreJobStatus, String> {
+    if let Some(res) = try_daemon_rpc::<RestoreJobStatus>(
+        &state.paths,
+        "restore.cancel",
+        serde_json::json!({ "job_id": job_id }),
+    ) {
+        return res;
+    }
     let conn = open_store_db(&state.paths).map_err(|e| e.to_string())?;
     cancel_restore_job(&conn, &job_id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn restore_status(state: State<'_, Arc<AppState>>, job_id: String) -> Result<RestoreJobStatus, String> {
+    if let Some(res) = try_daemon_rpc::<RestoreJobStatus>(
+        &state.paths,
+        "restore.status",
+        serde_json::json!({ "job_id": job_id }),
+    ) {
+        return res;
+    }
     let conn = open_store_db(&state.paths).map_err(|e| e.to_string())?;
     get_restore_job_status(&conn, &job_id).map_err(|e| e.to_string())
 }
@@ -232,12 +381,26 @@ fn conflicts_list(
     state: State<'_, Arc<AppState>>,
     open_only: bool,
 ) -> Result<Vec<ConflictRecord>, String> {
+    if let Some(res) = try_daemon_rpc::<Vec<ConflictRecord>>(
+        &state.paths,
+        "conflicts.list",
+        serde_json::json!({ "open_only": open_only }),
+    ) {
+        return res;
+    }
     let conn = open_store_db(&state.paths).map_err(|e| e.to_string())?;
     sync_safe_core::db::list_conflicts(&conn, open_only).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn conflicts_diff(state: State<'_, Arc<AppState>>, id: String) -> Result<ConflictDiff, String> {
+    if let Some(res) = try_daemon_rpc::<ConflictDiff>(
+        &state.paths,
+        "conflicts.diff",
+        serde_json::json!({ "id": id }),
+    ) {
+        return res;
+    }
     let conn = open_store_db(&state.paths).map_err(|e| e.to_string())?;
     diff_conflict(&conn, &id).map_err(|e| e.to_string())
 }
@@ -247,6 +410,13 @@ fn conflicts_merge_preview(
     state: State<'_, Arc<AppState>>,
     id: String,
 ) -> Result<ConflictMergePreview, String> {
+    if let Some(res) = try_daemon_rpc::<ConflictMergePreview>(
+        &state.paths,
+        "conflicts.merge_preview",
+        serde_json::json!({ "id": id }),
+    ) {
+        return res;
+    }
     let conn = open_store_db(&state.paths).map_err(|e| e.to_string())?;
     preview_merge_conflict(&conn, &state.store, &id).map_err(|e| e.to_string())
 }
@@ -262,24 +432,85 @@ fn conflicts_resolve(
     id: String,
     policy: String,
 ) -> Result<ConflictRecord, String> {
+    if let Some(res) = try_daemon_rpc::<ConflictRecord>(
+        &state.paths,
+        "conflicts.resolve",
+        serde_json::json!({ "id": id, "policy": policy }),
+    ) {
+        return res;
+    }
     let conn = open_store_db(&state.paths).map_err(|e| e.to_string())?;
     resolve_conflict(&conn, &state.store, &id, &policy).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn doctor_run(state: State<'_, Arc<AppState>>, paths: Vec<String>) -> Result<DoctorReport, String> {
-    let conn = open_store_db(&state.paths).map_err(|e| e.to_string())?;
-    run_doctor(&conn, &state.paths.root, &paths).map_err(|e| e.to_string())
+    let mut report = match try_daemon_rpc::<DoctorReport>(
+        &state.paths,
+        "doctor.run",
+        serde_json::json!({ "paths": paths }),
+    ) {
+        Some(Ok(r)) => r,
+        Some(Err(e)) => return Err(e),
+        None => {
+            let conn = open_store_db(&state.paths).map_err(|e| e.to_string())?;
+            run_doctor(&conn, &state.paths.root, &paths).map_err(|e| e.to_string())?
+        }
+    };
+    let li = login_item::get_login_item_status();
+    report.login_item_status = Some(li.status);
+    if report.ipc_transport.is_none() {
+        report.ipc_transport = Some(active_ipc_transport(&state.paths).to_string());
+    }
+    Ok(report)
+}
+
+#[tauri::command]
+fn get_login_item_status() -> LoginItemStatus {
+    login_item::get_login_item_status()
+}
+
+#[tauri::command]
+fn set_login_item_enabled(enabled: bool) -> Result<LoginItemStatus, String> {
+    login_item::set_login_item_enabled(enabled)
+}
+
+#[tauri::command]
+fn open_fda_settings() -> Result<bool, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let status = std::process::Command::new("open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+            .status()
+            .map_err(|e| e.to_string())?;
+        Ok(status.success())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(false)
+    }
 }
 
 #[tauri::command]
 fn license_status(state: State<'_, Arc<AppState>>) -> Result<LicenseStatus, String> {
+    if let Some(res) =
+        try_daemon_rpc::<LicenseStatus>(&state.paths, "license.status", serde_json::json!({}))
+    {
+        return res;
+    }
     let cfg = state.cfg.lock().unwrap().clone();
     Ok(load_license_status(&cfg))
 }
 
 #[tauri::command]
 fn license_activate(state: State<'_, Arc<AppState>>, key: String) -> Result<LicenseStatus, String> {
+    if let Some(res) = try_daemon_rpc::<LicenseStatus>(
+        &state.paths,
+        "license.activate",
+        serde_json::json!({ "key": key }),
+    ) {
+        return res;
+    }
     let mut cfg = state.cfg.lock().unwrap();
     activate_license(&mut cfg, &state.paths.config_file, &key).map_err(|e| e.to_string())
 }
@@ -309,6 +540,11 @@ fn set_onboarding_done(state: State<'_, Arc<AppState>>, done: bool) -> Result<bo
 #[tauri::command]
 fn set_paused(state: State<'_, Arc<AppState>>, paused: bool) -> Result<bool, String> {
     state.paused.store(paused, Ordering::SeqCst);
+    let _ = try_daemon_rpc::<serde_json::Value>(
+        &state.paths,
+        "daemon.pause",
+        serde_json::json!({ "paused": paused }),
+    );
     Ok(paused)
 }
 
@@ -317,12 +553,24 @@ fn quit_app(app: AppHandle) {
     app.exit(0);
 }
 
+fn toggle_popover_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        if win.is_visible().unwrap_or(false) {
+            let _ = win.hide();
+        } else {
+            let _ = win.show();
+            let _ = win.set_focus();
+        }
+    }
+}
+
 fn main() {
     let shared_state = Arc::new(AppState::new());
+    let launched_autostart = std::env::args().any(|a| a == "--autostart");
 
     tauri::Builder::default()
         .manage(shared_state)
-        .setup(|app| {
+        .setup(move |app| {
             let show_item = MenuItem::with_id(app, "show", "Open SyncSafeVault", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
@@ -349,24 +597,28 @@ fn main() {
                         ..
                     } = event
                     {
-                        let app = tray.app_handle();
-                        if let Some(win) = app.get_webview_window("main") {
-                            if win.is_visible().unwrap_or(false) {
-                                let _ = win.hide();
-                            } else {
-                                let _ = win.show();
-                                let _ = win.set_focus();
-                            }
-                        }
+                        toggle_popover_window(tray.app_handle());
                     }
                 });
 
-            if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-icon.png")) {
+            if let Ok(icon) =
+                tauri::image::Image::from_bytes(include_bytes!("../icons/tray-icon.png"))
+            {
                 builder = builder.icon(icon);
             } else if let Some(icon) = app.default_window_icon() {
                 builder = builder.icon(icon.clone());
             }
             let _ = builder.build(app)?;
+
+            // Remain hidden in menu bar when launched via SMAppService / --autostart.
+            if let Some(win) = app.get_webview_window("main") {
+                if launched_autostart {
+                    let _ = win.hide();
+                } else {
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -392,6 +644,9 @@ fn main() {
             conflicts_resolve,
             get_ipc_socket_path,
             doctor_run,
+            get_login_item_status,
+            set_login_item_enabled,
+            open_fda_settings,
             license_status,
             license_activate,
             set_locale,

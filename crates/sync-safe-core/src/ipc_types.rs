@@ -335,6 +335,10 @@ pub struct DoctorReport {
     pub fda_hint: Option<String>,
     pub db_quick_check: String,
     pub roots_checked: usize,
+    #[serde(default)]
+    pub ipc_transport: Option<String>,
+    #[serde(default)]
+    pub login_item_status: Option<String>,
     pub findings: Vec<DoctorFinding>,
 }
 
@@ -355,6 +359,16 @@ pub struct DiagnosticsBundle {
     pub generated_at: String,
     pub os: String,
     pub arch: String,
+    #[serde(default)]
+    pub os_version: String,
+    #[serde(default)]
+    pub ipc_transport: String,
+    #[serde(default)]
+    pub fda_granted: bool,
+    #[serde(default)]
+    pub install_channel: String,
+    #[serde(default)]
+    pub soak_uptime_sec: u64,
     pub db_quick_check: String,
     pub watched_count: i64,
     pub snapshot_count: i64,

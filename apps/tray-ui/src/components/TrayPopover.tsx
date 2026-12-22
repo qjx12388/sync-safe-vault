@@ -44,6 +44,7 @@ interface TrayPopoverProps {
   onOpenOnboarding: () => void;
   onOpenSettings: () => void;
   onRunDoctor: () => void;
+  onOpenFdaSettings: () => void;
   onTogglePause: () => void;
   onToggleLocale: () => void;
   onRefresh: () => void;
@@ -133,6 +134,7 @@ export function TrayPopover({
   onOpenOnboarding,
   onOpenSettings,
   onRunDoctor,
+  onOpenFdaSettings,
   onTogglePause,
   onToggleLocale,
   onRefresh,
@@ -219,6 +221,30 @@ export function TrayPopover({
           <div class="banner banner-paused" role="status">
             <PauseIcon size={13} />
             <span>{t(locale, "tray.pausedBanner")}</span>
+          </div>
+        )}
+
+        {doctorReport && !doctorReport.trash_accessible && (
+          <div
+            class="banner"
+            role="status"
+            style={{
+              background: "var(--info-soft)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "8px",
+            }}
+          >
+            <span style={{ fontSize: "11px" }}>{t(locale, "tray.fdaBannerTitle")}</span>
+            <div style={{ display: "flex", gap: "4px" }}>
+              <button type="button" class="btn btn-sm" onClick={onOpenFdaSettings}>
+                {t(locale, "tray.fdaBannerOpen")}
+              </button>
+              <button type="button" class="btn btn-sm" onClick={onRunDoctor}>
+                {t(locale, "tray.fdaBannerRecheck")}
+              </button>
+            </div>
           </div>
         )}
 
@@ -617,6 +643,22 @@ export function TrayPopover({
                       {t(locale, "doctor.rootsChecked")}
                     </span>
                     <span>{doctorReport.roots_checked}</span>
+                    {doctorReport.ipc_transport && (
+                      <>
+                        <span style={{ color: "var(--text-secondary)" }}>
+                          {t(locale, "doctor.ipcTransport")}
+                        </span>
+                        <span class="mono">{doctorReport.ipc_transport}</span>
+                      </>
+                    )}
+                    {doctorReport.login_item_status && (
+                      <>
+                        <span style={{ color: "var(--text-secondary)" }}>
+                          {t(locale, "doctor.loginItem")}
+                        </span>
+                        <span class="mono">{doctorReport.login_item_status}</span>
+                      </>
+                    )}
                   </div>
 
                   {doctorReport.fda_hint && (
@@ -626,12 +668,32 @@ export function TrayPopover({
                         borderRadius: "var(--radius-md)",
                         background: "var(--info-soft)",
                         fontSize: "11.5px",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "6px",
                       }}
                     >
                       <strong style={{ display: "block", marginBottom: "2px" }}>
                         {t(locale, "doctor.fdaHint")}
                       </strong>
                       <span>{doctorReport.fda_hint}</span>
+                      <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                        <button
+                          type="button"
+                          class="btn btn-sm btn-primary"
+                          onClick={onOpenFdaSettings}
+                        >
+                          {t(locale, "doctor.openFdaSettings")}
+                        </button>
+                        <button
+                          type="button"
+                          class="btn btn-sm"
+                          onClick={onRunDoctor}
+                          disabled={doctorLoading}
+                        >
+                          {t(locale, "doctor.recheckFda")}
+                        </button>
+                      </div>
                     </div>
                   )}
 

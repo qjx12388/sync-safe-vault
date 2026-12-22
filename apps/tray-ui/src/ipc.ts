@@ -181,7 +181,17 @@ export interface DoctorReport {
   fda_hint: string | null;
   db_quick_check: string;
   roots_checked: number;
+  ipc_transport?: string | null;
+  login_item_status?: string | null;
   findings: DoctorFinding[];
+}
+
+export interface LoginItemStatus {
+  supported: boolean;
+  enabled: boolean;
+  requires_approval: boolean;
+  status: string;
+  mechanism: string;
 }
 
 export interface LicenseStatus {
@@ -317,6 +327,18 @@ export const ipc = {
 
   doctor_run(args: { paths: string[] }): Promise<DoctorReport> {
     return call<DoctorReport>("doctor_run", args);
+  },
+
+  get_login_item_status(): Promise<LoginItemStatus> {
+    return call<LoginItemStatus>("get_login_item_status");
+  },
+
+  set_login_item_enabled(args: { enabled: boolean }): Promise<LoginItemStatus> {
+    return call<LoginItemStatus>("set_login_item_enabled", args);
+  },
+
+  open_fda_settings(): Promise<boolean> {
+    return call<boolean>("open_fda_settings");
   },
 
   license_status(): Promise<LicenseStatus> {

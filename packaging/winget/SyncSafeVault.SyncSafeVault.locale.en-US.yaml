@@ -1,0 +1,20 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+PackageIdentifier: SyncSafeVault.SyncSafeVault
+PackageVersion: 0.3.0
+PackageLocale: en-US
+Publisher: SyncSafeVault Contributors
+PublisherUrl: https://github.com/qjx12388/sync-safe-vault
+PublisherSupportUrl: https://github.com/qjx12388/sync-safe-vault/issues
+PackageName: SyncSafeVault
+PackageUrl: https://github.com/qjx12388/sync-safe-vault
+License: MIT OR Apache-2.0
+ShortDescription: Local-only sync health monitor, rolling FastCDC snapshots, and bulk Trash restorer.
+Description: SyncSafeVault protects Obsidian vaults, WPS documents, CapCut drafts, and cloud-synced folders using local-only FastCDC snapshots, owner-only IPC, conflict quarantine, and resumable bulk restore with zero cloud telemetry.
+Tags:
+  - backup
+  - obsidian
+  - local-first
+  - snapshots
+  - sync
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

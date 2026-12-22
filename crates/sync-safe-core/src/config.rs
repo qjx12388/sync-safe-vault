@@ -161,6 +161,13 @@ impl Default for RetentionPolicy {
     }
 }
 
+fn default_install_channel() -> String {
+    std::env::var("SSV_INSTALL_CHANNEL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "direct".to_string())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SsvConfig {
     pub locale: String,
@@ -174,6 +181,8 @@ pub struct SsvConfig {
     pub side_by_side_conflicts: bool,
     pub onboarding_done: bool,
     pub license_key: Option<String>,
+    #[serde(default = "default_install_channel")]
+    pub install_channel: String,
     pub per_root_ignores: std::collections::BTreeMap<String, Vec<String>>,
 }
 
@@ -191,6 +200,7 @@ impl Default for SsvConfig {
             side_by_side_conflicts: false,
             onboarding_done: false,
             license_key: None,
+            install_channel: default_install_channel(),
             per_root_ignores: std::collections::BTreeMap::new(),
         }
     }

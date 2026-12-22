@@ -11,6 +11,7 @@ PRAGMA journal_mode = WAL;
 PRAGMA synchronous = FULL;
 PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 5000;
+PRAGMA cache_size = -4000;
 
 CREATE TABLE IF NOT EXISTS watched_roots (
   id TEXT PRIMARY KEY,
@@ -161,6 +162,16 @@ pub fn verify_quick_check(conn: &Connection) -> Result<String> {
     if res != "ok" {
         return Err(SsvError::IntegrityCheckFailed(res));
     }
+    Ok(res)
+}
+
+/// Runs a non-blocking `PASSIVE` WAL checkpoint during idle ticks to bound
+/// WAL file growth and prevent 24-hour RSS creep.
+/// Returns `(busy, log_frames, checkpointed_frames)`.
+pub fn wal_passive_checkpoint(conn: &Connection) -> Result<(i64, i64, i64)> {
+    let res = conn.query_row("PRAGMA wal_checkpoint(PASSIVE);", [], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+    })?;
     Ok(res)
 }
 

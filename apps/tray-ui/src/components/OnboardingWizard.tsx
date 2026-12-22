@@ -1,10 +1,13 @@
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { t, type Locale, type MessageKey } from "../i18n";
+import { ipc, type DoctorReport, type LoginItemStatus } from "../ipc";
 import {
   CheckCircleIcon,
   FolderIcon,
   GlobeIcon,
+  RefreshIcon,
   ShieldIcon,
+  StethoscopeIcon,
   TrashIcon,
   XIcon,
 } from "./Icons";
@@ -44,7 +47,25 @@ export function OnboardingWizard({
   const [draftPath, setDraftPath] = useState("");
   const [draftProfile, setDraftProfile] = useState<string>("obsidian");
   const [draftHeartbeat, setDraftHeartbeat] = useState(".obsidian/workspace.json");
+  const [doctorReport, setDoctorReport] = useState<DoctorReport | null>(null);
+  const [doctorLoading, setDoctorLoading] = useState(false);
+  const [loginItem, setLoginItem] = useState<LoginItemStatus | null>(null);
+  const [loginItemError, setLoginItemError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  const runDoctorCheck = async (targetFolders = folders) => {
+    setDoctorLoading(true);
+    try {
+      const report = await ipc.doctor_run({ paths: targetFolders.map((f) => f.path) });
+      setDoctorReport(report);
+    } finally {
+      setDoctorLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void ipc.get_login_item_status().then(setLoginItem).catch(() => {});
+  }, []);
 
   const addDraftFolder = (entry: OnboardingFolderDraft) => {
     const trimmed = entry.path.trim();
@@ -60,6 +81,25 @@ export function OnboardingWizard({
       heartbeatGlob: draftHeartbeat.trim(),
     });
     setDraftPath("");
+  };
+
+  const handleOpenFda = async () => {
+    try {
+      await ipc.open_fda_settings();
+    } catch {
+      // Non-macOS or sandboxed preview safely ignored.
+    }
+  };
+
+  const handleToggleLoginItem = async () => {
+    if (!loginItem) return;
+    setLoginItemError(null);
+    try {
+      const updated = await ipc.set_login_item_enabled({ enabled: !loginItem.enabled });
+      setLoginItem(updated);
+    } catch (e) {
+      setLoginItemError(String(e));
+    }
   };
 
   const handleFinish = async () => {
@@ -126,12 +166,18 @@ export function OnboardingWizard({
       </div>
 
       <section class="modal-body" style={{ paddingTop: "4px" }}>
+        {/* Step 1: FDA-free-first folder selection + immediate doctor check */}
         {step === 1 && (
           <>
             <div>
-              <h2 style={{ margin: "0 0 4px", fontSize: "16px" }}>
-                {t(locale, "onboarding.step1.title")}
-              </h2>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginBottom: "4px" }}>
+                <h2 style={{ margin: 0, fontSize: "16px" }}>
+                  {t(locale, "onboarding.step1.title")}
+                </h2>
+                <span class="pill pill-ok pill-mini">
+                  {t(locale, "onboarding.step1.fdaFreeBadge")}
+                </span>
+              </div>
               <p style={{ margin: 0, color: "var(--text-secondary)", fontSize: "12.5px" }}>
                 {t(locale, "onboarding.step1.desc")}
               </p>
@@ -171,19 +217,6 @@ export function OnboardingWizard({
                   {t(locale, "onboarding.mode.vault.desc")}
                 </span>
               </button>
-            </div>
-          </>
-        )}
-
-        {step === 2 && (
-          <>
-            <div>
-              <h2 style={{ margin: "0 0 4px", fontSize: "16px" }}>
-                {t(locale, "onboarding.step2.title")}
-              </h2>
-              <p style={{ margin: 0, color: "var(--text-secondary)", fontSize: "12.5px" }}>
-                {t(locale, "onboarding.step2.desc")}
-              </p>
             </div>
 
             <div>
@@ -266,7 +299,7 @@ export function OnboardingWizard({
                 </div>
               </div>
 
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
                 <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>
                   {t(locale, `profile.${draftProfile}Desc` as MessageKey)}
                 </span>
@@ -282,9 +315,21 @@ export function OnboardingWizard({
             </div>
 
             <div>
-              <span class="label">
-                {t(locale, "onboarding.step2.addedList", { n: folders.length })}
-              </span>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
+                <span class="label" style={{ margin: 0 }}>
+                  {t(locale, "onboarding.step2.addedList", { n: folders.length })}
+                </span>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  onClick={() => void runDoctorCheck(folders)}
+                  disabled={doctorLoading}
+                >
+                  <StethoscopeIcon size={12} />
+                  <span>{t(locale, "onboarding.step1.runDoctorBtn")}</span>
+                </button>
+              </div>
+
               {folders.length === 0 ? (
                 <div style={{ fontSize: "12px", color: "var(--text-muted)" }}>
                   {t(locale, "onboarding.step2.emptyHint")}
@@ -323,10 +368,96 @@ export function OnboardingWizard({
                   ))}
                 </div>
               )}
+
+              {doctorReport && (
+                <div
+                  style={{
+                    marginTop: "8px",
+                    padding: "8px 10px",
+                    borderRadius: "var(--radius-sm)",
+                    border: "1px solid var(--border)",
+                    background: doctorReport.ok ? "var(--ok-soft, var(--bg-subtle))" : "var(--warn-soft, var(--bg-subtle))",
+                    fontSize: "11.5px",
+                  }}
+                >
+                  {t(locale, "onboarding.step1.doctorSummary", {
+                    status: doctorReport.ok ? t(locale, "doctor.okBadge") : t(locale, "doctor.issuesBadge"),
+                    db: doctorReport.db_quick_check,
+                    trash: doctorReport.trash_accessible ? t(locale, "common.yes") : t(locale, "common.no"),
+                  })}
+                </div>
+              )}
             </div>
           </>
         )}
 
+        {/* Step 2: Optional Full Disk Access guide with 1-click System Settings link + live re-check */}
+        {step === 2 && (
+          <>
+            <div>
+              <h2 style={{ margin: "0 0 4px", fontSize: "16px" }}>
+                {t(locale, "onboarding.step2.fdaTitle")}
+              </h2>
+              <p style={{ margin: 0, color: "var(--text-secondary)", fontSize: "12.5px" }}>
+                {t(locale, "onboarding.step2.fdaDesc")}
+              </p>
+            </div>
+
+            <div
+              style={{
+                padding: "12px",
+                borderRadius: "var(--radius-md)",
+                border: "1px solid var(--border)",
+                background: "var(--bg-subtle)",
+                display: "flex",
+                flexDirection: "column",
+                gap: "10px",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <span class={`pill ${doctorReport?.trash_accessible ? "pill-ok" : "pill-warning"}`}>
+                  {doctorReport?.trash_accessible ? (
+                    <CheckCircleIcon size={12} />
+                  ) : (
+                    <ShieldIcon size={12} />
+                  )}
+                  <span>
+                    {doctorReport?.trash_accessible
+                      ? t(locale, "onboarding.step2.fdaGranted")
+                      : t(locale, "onboarding.step2.fdaPending")}
+                  </span>
+                </span>
+              </div>
+
+              <ol style={{ margin: 0, paddingLeft: "18px", fontSize: "12px", color: "var(--text-secondary)", display: "flex", flexDirection: "column", gap: "4px" }}>
+                <li>{t(locale, "onboarding.step2.fdaGuide1")}</li>
+                <li>{t(locale, "onboarding.step2.fdaGuide2")}</li>
+                <li>{t(locale, "onboarding.step2.fdaGuide3")}</li>
+              </ol>
+
+              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  class="btn btn-primary btn-sm"
+                  onClick={() => void handleOpenFda()}
+                >
+                  {t(locale, "onboarding.step2.openSettingsBtn")}
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  onClick={() => void runDoctorCheck(folders)}
+                  disabled={doctorLoading}
+                >
+                  <RefreshIcon size={12} />
+                  <span>{t(locale, "onboarding.step2.recheckBtn")}</span>
+                </button>
+              </div>
+            </div>
+          </>
+        )}
+
+        {/* Step 3: Quota, SMAppService login item, and zero-cloud privacy promise */}
         {step === 3 && (
           <>
             <div>
@@ -359,6 +490,45 @@ export function OnboardingWizard({
                 <span class="mono">{storeDir}</span>
               </div>
             </div>
+
+            {loginItem?.supported && (
+              <div
+                style={{
+                  padding: "10px 12px",
+                  borderRadius: "var(--radius-md)",
+                  border: "1px solid var(--border)",
+                  background: "var(--bg-elevated)",
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: "10px",
+                }}
+              >
+                <div>
+                  <strong style={{ display: "block", fontSize: "12.5px" }}>
+                    {t(locale, "onboarding.step3.loginItemTitle")}
+                  </strong>
+                  <span style={{ fontSize: "11.5px", color: "var(--text-secondary)" }}>
+                    {t(locale, "onboarding.step3.loginItemDesc")} (
+                    {t(locale, "onboarding.step3.loginItemStatus", { status: loginItem.status })})
+                  </span>
+                  {loginItemError && (
+                    <div style={{ fontSize: "11px", color: "var(--crit)", marginTop: "2px" }}>
+                      {loginItemError}
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  onClick={() => void handleToggleLoginItem()}
+                >
+                  {loginItem.enabled
+                    ? t(locale, "onboarding.step3.loginItemDisable")
+                    : t(locale, "onboarding.step3.loginItemEnable")}
+                </button>
+              </div>
+            )}
 
             <ul class="promise-list">
               <li>
@@ -409,7 +579,13 @@ export function OnboardingWizard({
             <button
               type="button"
               class="btn btn-primary"
-              onClick={() => setStep((s) => (s === 1 ? 2 : 3))}
+              onClick={() => {
+                const next = step === 1 ? 2 : 3;
+                setStep(next);
+                if (next === 2 && !doctorReport) {
+                  void runDoctorCheck(folders);
+                }
+              }}
             >
               {t(locale, "common.next")}
             </button>

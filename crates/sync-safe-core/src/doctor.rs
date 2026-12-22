@@ -1,7 +1,8 @@
-use crate::config::{disk_space_for_path, EMERGENCY_FREE_DISK_FLOOR_BYTES};
+use crate::config::{disk_space_for_path, StorePaths, EMERGENCY_FREE_DISK_FLOOR_BYTES};
 use crate::db::{list_watched_roots, quick_check};
 use crate::error::Result;
-use crate::health::{count_dataless_files, SystemProbeEnv, HealthProbeEnv};
+use crate::health::{count_dataless_files, HealthProbeEnv, SystemProbeEnv};
+use crate::ipc_transport::active_ipc_transport;
 use crate::ipc_types::{DoctorFinding, DoctorReport};
 use crate::trash::trash_accessible;
 use rusqlite::Connection;
@@ -139,6 +140,8 @@ pub fn run_doctor(conn: &Connection, store_root: &Path, extra_paths: &[String]) 
         fda_hint,
         db_quick_check: db_qc,
         roots_checked: paths_to_check.len(),
+        ipc_transport: Some(active_ipc_transport(&StorePaths::from_root(store_root)).to_string()),
+        login_item_status: None,
         findings,
     })
 }

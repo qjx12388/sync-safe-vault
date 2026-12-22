@@ -1,7 +1,5 @@
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
-use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use sync_safe_core::config::{
     now_ns, parse_duration_secs, parse_iso_to_ns, parse_size_bytes, SsvConfig, StorePaths,
@@ -11,11 +9,12 @@ use sync_safe_core::db::{
     ack_alert, add_watched_root, list_alerts, list_conflicts, list_snapshots, list_watched_roots,
     open_store_db, remove_watched_root, snooze_root, update_root_quota,
 };
-use sync_safe_core::diagnostics::export_diagnostics;
+use sync_safe_core::diagnostics::export_diagnostics_with_context;
 use sync_safe_core::doctor::run_doctor;
 use sync_safe_core::health::{get_all_health, SystemProbeEnv};
+use sync_safe_core::ipc_transport::send_rpc_request;
 use sync_safe_core::ipc_types::{
-    RestorePreviewSpec, RpcRequest, RpcResponse, TrashCursor, TrashQueryFilter, WatchAddRequest,
+    RestorePreviewSpec, TrashCursor, TrashQueryFilter, WatchAddRequest,
 };
 use sync_safe_core::license::{activate_license, load_license_status};
 use sync_safe_core::recipes::{apply_recipe, detect_recipes, list_recipes};
@@ -323,33 +322,7 @@ enum LicenseCmd {
 }
 
 fn try_daemon_rpc(paths: &StorePaths, method: &str, params: serde_json::Value) -> Option<Result<serde_json::Value>> {
-    let sock = paths.discover_ipc_sock();
-    if !sock.exists() {
-        return None;
-    }
-    let mut stream = UnixStream::connect(&sock).ok()?;
-    let req = RpcRequest {
-        jsonrpc: "2.0".to_string(),
-        id: serde_json::json!(1),
-        method: method.to_string(),
-        params,
-    };
-    let mut body = serde_json::to_vec(&req).ok()?;
-    body.push(b'\n');
-    let len = (body.len() as u32).to_be_bytes();
-    if stream.write_all(&len).is_err() || stream.write_all(&body).is_err() || stream.flush().is_err() {
-        return None;
-    }
-    let mut rlen = [0u8; 4];
-    if stream.read_exact(&mut rlen).is_err() {
-        return None;
-    }
-    let flen = u32::from_be_bytes(rlen) as usize;
-    let mut buf = vec![0u8; flen];
-    if stream.read_exact(&mut buf).is_err() {
-        return None;
-    }
-    let resp: RpcResponse = match serde_json::from_slice(&buf) {
+    let resp = match send_rpc_request(paths, method, params)? {
         Ok(r) => r,
         Err(e) => return Some(Err(e.into())),
     };
@@ -405,6 +378,12 @@ fn main() -> Result<()> {
                     report.disk_total_bytes as f64 / 1_073_741_824.0
                 );
                 println!("  Trash access:   {}", report.trash_accessible);
+                if let Some(ref tr) = report.ipc_transport {
+                    println!("  IPC transport:  {tr}");
+                }
+                if let Some(ref li) = report.login_item_status {
+                    println!("  Login item:     {li}");
+                }
                 println!("  Roots checked:  {}", report.roots_checked);
                 for f in &report.findings {
                     println!("  [{}] {}: {}", f.level.to_uppercase(), f.code, f.message);
@@ -936,7 +915,15 @@ fn main() -> Result<()> {
             }
         },
         Commands::ExportDiagnostics { include_paths, out } => {
-            let bundle = export_diagnostics(&conn, &cfg, include_paths)?;
+            let bundle = if let Some(res) = try_daemon_rpc(
+                &paths,
+                "diagnostics.export",
+                serde_json::json!({ "include_paths": include_paths }),
+            ) {
+                serde_json::from_value(res?)?
+            } else {
+                export_diagnostics_with_context(&conn, &cfg, &paths, 0, include_paths)?
+            };
             let encoded = serde_json::to_string_pretty(&bundle)?;
             if let Some(p) = out {
                 std::fs::write(&p, &encoded)?;

@@ -6,6 +6,7 @@ pub mod diagnostics;
 pub mod doctor;
 pub mod error;
 pub mod health;
+pub mod ipc_transport;
 pub mod ipc_types;
 pub mod license;
 pub mod recipes;

@@ -468,6 +468,36 @@ impl ChunkStore {
     }
 }
 
+pub const SHARING_RETRY_DELAYS_MS: [u64; 3] = [100, 500, 2000];
+
+/// Detects transient sharing/lock violations (Windows `ERROR_SHARING_VIOLATION` = 32,
+/// `ERROR_LOCK_VIOLATION` = 33, or `WouldBlock`) worth bounded exponential backoff.
+pub fn is_transient_sharing_error(err: &io::Error) -> bool {
+    matches!(err.raw_os_error(), Some(32) | Some(33)) || err.kind() == io::ErrorKind::WouldBlock
+}
+
+/// Runs `open_fn` with bounded exponential backoff retries strictly on transient
+/// sharing/lock violations. Non-transient errors (e.g. `NotFound`) return immediately.
+pub fn open_with_sharing_retry<F, T>(delays_ms: &[u64], mut open_fn: F) -> io::Result<T>
+where
+    F: FnMut() -> io::Result<T>,
+{
+    let mut attempt = 0usize;
+    loop {
+        match open_fn() {
+            Ok(v) => return Ok(v),
+            Err(e) if attempt < delays_ms.len() && is_transient_sharing_error(&e) => {
+                let delay = delays_ms[attempt];
+                attempt += 1;
+                if delay > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(delay));
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 pub fn open_shared_read(path: &Path) -> Result<File> {
     #[cfg(windows)]
     {
@@ -475,26 +505,17 @@ pub fn open_shared_read(path: &Path) -> Result<File> {
         const FILE_SHARE_READ: u32 = 0x1;
         const FILE_SHARE_WRITE: u32 = 0x2;
         const FILE_SHARE_DELETE: u32 = 0x4;
-        let backoffs = [100u64, 500, 2000];
-        let mut last_err = None;
-        for delay in std::iter::once(0u64).chain(backoffs) {
-            if delay > 0 {
-                std::thread::sleep(std::time::Duration::from_millis(delay));
-            }
-            match fs::OpenOptions::new()
+        let f = open_with_sharing_retry(&SHARING_RETRY_DELAYS_MS, || {
+            fs::OpenOptions::new()
                 .read(true)
                 .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
                 .open(path)
-            {
-                Ok(f) => return Ok(f),
-                Err(e) => last_err = Some(e),
-            }
-        }
-        Err(SsvError::Io(last_err.unwrap()))
+        })?;
+        Ok(f)
     }
     #[cfg(not(windows))]
     {
-        let f = File::open(path)?;
+        let f = open_with_sharing_retry(&SHARING_RETRY_DELAYS_MS, || File::open(path))?;
         Ok(f)
     }
 }
@@ -513,4 +534,55 @@ pub fn blake3_file(path: &Path) -> Result<(u64, [u8; 32])> {
         total = total.saturating_add(n as u64);
     }
     Ok((total, *hasher.finalize().as_bytes()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sharing_retry_recovers_after_transient_errors_and_caps_attempts() {
+        assert_eq!(SHARING_RETRY_DELAYS_MS, [100, 500, 2000]);
+        assert!(is_transient_sharing_error(&io::Error::from_raw_os_error(32)));
+        assert!(is_transient_sharing_error(&io::Error::from_raw_os_error(33)));
+        assert!(is_transient_sharing_error(&io::Error::from(
+            io::ErrorKind::WouldBlock
+        )));
+        assert!(!is_transient_sharing_error(&io::Error::from(
+            io::ErrorKind::NotFound
+        )));
+
+        // Succeeds on 3rd try after 2 transient sharing errors.
+        let mut calls = 0usize;
+        let out = open_with_sharing_retry(&[0, 0, 0], || {
+            calls += 1;
+            if calls < 3 {
+                Err(io::Error::from_raw_os_error(32))
+            } else {
+                Ok("ok")
+            }
+        })
+        .unwrap();
+        assert_eq!(out, "ok");
+        assert_eq!(calls, 3);
+
+        // Fails immediately on permanent error without retrying.
+        let mut nf_calls = 0usize;
+        let err = open_with_sharing_retry(&[0, 0, 0], || -> io::Result<()> {
+            nf_calls += 1;
+            Err(io::Error::from(io::ErrorKind::NotFound))
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert_eq!(nf_calls, 1);
+
+        // Exhausts bounded retries (1 initial + 3 retries = 4 calls).
+        let mut max_calls = 0usize;
+        let _ = open_with_sharing_retry(&[0, 0, 0], || -> io::Result<()> {
+            max_calls += 1;
+            Err(io::Error::from_raw_os_error(33))
+        })
+        .unwrap_err();
+        assert_eq!(max_calls, 4);
+    }
 }

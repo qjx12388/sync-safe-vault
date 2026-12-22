@@ -524,6 +524,8 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
           "Grant Full Disk Access to SyncSafeVault in System Settings if ~/.Trash or iCloud Drive returns permission errors.",
         db_quick_check: "ok",
         roots_checked: healthList.length,
+        ipc_transport: "unix_socket",
+        login_item_status: "not_registered",
         findings: [
           {
             level: "ok",
@@ -544,6 +546,26 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       };
       return report as T;
     }
+    case "get_login_item_status":
+      return {
+        supported: true,
+        enabled: false,
+        requires_approval: false,
+        status: "not_registered",
+        mechanism: "SMAppService",
+      } as T;
+    case "set_login_item_enabled": {
+      const enabled = Boolean(args?.enabled);
+      return {
+        supported: true,
+        enabled,
+        requires_approval: false,
+        status: enabled ? "enabled" : "not_registered",
+        mechanism: "SMAppService",
+      } as T;
+    }
+    case "open_fda_settings":
+      return true as T;
     case "license_status":
       return license as T;
     case "license_activate": {

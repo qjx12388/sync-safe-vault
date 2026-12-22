@@ -1,16 +1,19 @@
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 use sync_safe_core::config::{now_ns, SsvConfig, StorePaths};
 use sync_safe_core::conflict::{diff_conflict, preview_merge_conflict, resolve_conflict};
 use sync_safe_core::db::{
     ack_alert, add_watched_root, get_restore_job_status, list_alerts, list_conflicts,
     list_snapshots, list_watched_roots, remove_watched_root, snooze_root, update_root_quota,
 };
-use sync_safe_core::diagnostics::export_diagnostics;
+use sync_safe_core::diagnostics::export_diagnostics_with_context;
 use sync_safe_core::doctor::run_doctor;
 use sync_safe_core::health::{get_all_health, SystemProbeEnv};
+use sync_safe_core::ipc_transport::{
+    read_frame_async, write_frame_async, IpcListener, IpcStream,
+};
 use sync_safe_core::ipc_types::{
     DashboardState, RestorePreviewSpec, RpcRequest, RpcResponse, TrashCursor, TrashQueryFilter,
     WatchAddRequest,
@@ -28,10 +31,6 @@ use sync_safe_core::snapshot::{
 };
 use sync_safe_core::trash::{query_trash, scan_sources};
 use sync_safe_core::ChunkStore;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{UnixListener, UnixStream};
-
-pub const MAX_IPC_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub struct DaemonState {
     pub paths: StorePaths,
@@ -39,6 +38,7 @@ pub struct DaemonState {
     pub cfg: Mutex<SsvConfig>,
     pub paused: AtomicBool,
     pub restore_stop_flags: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    pub started_at: Instant,
 }
 
 impl DaemonState {
@@ -50,6 +50,7 @@ impl DaemonState {
             cfg: Mutex::new(cfg),
             paused: AtomicBool::new(false),
             restore_stop_flags: Mutex::new(HashMap::new()),
+            started_at: Instant::now(),
         }
     }
 
@@ -59,19 +60,11 @@ impl DaemonState {
 }
 
 pub async fn run_ipc_server(state: Arc<DaemonState>, shutdown: Arc<AtomicBool>) -> anyhow::Result<()> {
-    state.paths.ensure_dirs()?;
-    let sock_path = state.paths.resolve_ipc_sock();
-    if sock_path.exists() {
-        let _ = std::fs::remove_file(&sock_path);
-    }
-
-    let listener = UnixListener::bind(&sock_path)?;
-    set_socket_owner_only(&sock_path);
-    state.paths.record_ipc_sock(&sock_path)?;
+    let listener = IpcListener::bind(&state.paths)?;
     tracing::info!(
-        socket = %sock_path.display(),
-        record = %state.paths.ipc_sock_record.display(),
-        "ssvd IPC server listening (0600)"
+        endpoint = %listener.endpoint_display(),
+        record = %listener.record_display(),
+        "ssvd IPC server listening (owner-only)"
     );
 
     loop {
@@ -81,7 +74,7 @@ pub async fn run_ipc_server(state: Arc<DaemonState>, shutdown: Arc<AtomicBool>) 
         tokio::select! {
             accept_res = listener.accept() => {
                 match accept_res {
-                    Ok((stream, _)) => {
+                    Ok(stream) => {
                         let st = Arc::clone(&state);
                         tokio::spawn(async move {
                             if let Err(e) = handle_client(stream, st).await {
@@ -98,43 +91,28 @@ pub async fn run_ipc_server(state: Arc<DaemonState>, shutdown: Arc<AtomicBool>) 
         }
     }
 
-    let _ = std::fs::remove_file(&sock_path);
-    state.paths.clear_ipc_sock_record(&sock_path);
+    listener.cleanup();
     Ok(())
 }
 
-fn set_socket_owner_only(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-    }
-    #[cfg(not(unix))]
-    let _ = path;
-}
-
-async fn handle_client(mut stream: UnixStream, state: Arc<DaemonState>) -> anyhow::Result<()> {
+async fn handle_client(mut stream: IpcStream, state: Arc<DaemonState>) -> anyhow::Result<()> {
     loop {
-        let mut len_buf = [0u8; 4];
-        match stream.read_exact(&mut len_buf).await {
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(()),
+        let payload = match read_frame_async(&mut stream).await {
+            Ok(Some(p)) => p,
+            Ok(None) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                let err = RpcResponse::err(serde_json::Value::Null, -32600, e.to_string());
+                write_frame_async(&mut stream, &err).await?;
+                return Ok(());
+            }
             Err(e) => return Err(e.into()),
-        }
-        let frame_len = u32::from_be_bytes(len_buf) as usize;
-        if frame_len == 0 || frame_len > MAX_IPC_FRAME_BYTES {
-            let err = RpcResponse::err(serde_json::Value::Null, -32600, "invalid IPC frame length");
-            write_frame(&mut stream, &err).await?;
-            return Ok(());
-        }
-        let mut payload = vec![0u8; frame_len];
-        stream.read_exact(&mut payload).await?;
+        };
 
         let req: RpcRequest = match serde_json::from_slice(&payload) {
             Ok(r) => r,
             Err(e) => {
                 let err = RpcResponse::err(serde_json::Value::Null, -32700, format!("parse error: {e}"));
-                write_frame(&mut stream, &err).await?;
+                write_frame_async(&mut stream, &err).await?;
                 continue;
             }
         };
@@ -143,18 +121,8 @@ async fn handle_client(mut stream: UnixStream, state: Arc<DaemonState>) -> anyho
         let resp = tokio::task::spawn_blocking(move || dispatch_rpc(&st, req))
             .await
             .unwrap_or_else(|e| RpcResponse::err(serde_json::Value::Null, -32603, e.to_string()));
-        write_frame(&mut stream, &resp).await?;
+        write_frame_async(&mut stream, &resp).await?;
     }
-}
-
-async fn write_frame(stream: &mut UnixStream, resp: &RpcResponse) -> anyhow::Result<()> {
-    let mut encoded = serde_json::to_vec(resp)?;
-    encoded.push(b'\n');
-    let len = (encoded.len() as u32).to_be_bytes();
-    stream.write_all(&len).await?;
-    stream.write_all(&encoded).await?;
-    stream.flush().await?;
-    Ok(())
 }
 
 fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
@@ -499,9 +467,11 @@ fn dispatch_inner(
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             let cfg = state.cfg.lock().unwrap().clone();
-            Ok(serde_json::to_value(export_diagnostics(
+            Ok(serde_json::to_value(export_diagnostics_with_context(
                 &conn,
                 &cfg,
+                &state.paths,
+                state.started_at.elapsed().as_secs(),
                 include_paths,
             )?)?)
         }

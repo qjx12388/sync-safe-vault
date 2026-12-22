@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  rust-core:
+    name: Rust core & IPC (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-arm64
+            os: macos-14
+            check_dmg: true
+          - name: macos-x86_64
+            os: macos-15-intel
+            check_dmg: true
+          - name: windows-x64
+            os: windows-latest
+            check_dmg: false
+          - name: ubuntu-x64
+            os: ubuntu-latest
+            check_dmg: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux GTK/WebKit deps (ubuntu only)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Run full workspace tests (0 ignored)
+        run: cargo test --workspace -- --nocapture
+
+      - name: Zero HTTP/TLS dependency gate (sync-safe-core)
+        shell: bash
+        run: |
+          set -euo pipefail
+          TREE=$(cargo tree -p sync-safe-core -e normal)
+          echo "$TREE"
+          if echo "$TREE" | grep -E '\b(reqwest|hyper|rustls|openssl|native-tls|curl|ureq|h2|http)\b'; then
+            echo "::error::Forbidden HTTP/TLS dependency detected in sync-safe-core!"
+            exit 1
+          fi
+          echo "OK: zero HTTP/TLS dependencies in default sync-safe-core"
+
+      - name: Verify release binaries compile
+        run: cargo build --release --workspace
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check Obsidian plugin syntax
+        run: node --check plugins/obsidian-sync-safe/main.js
+
+      - name: Check tray UI i18n parity & build
+        working-directory: apps/tray-ui
+        run: |
+          npm ci
+          npm run check-i18n
+          npm run build
+
+      - name: Verify Tauri tray build & <= 15 MiB ceiling (macOS)
+        if: matrix.check_dmg
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --manifest-path apps/tray-ui/src-tauri/Cargo.toml
+          TRAY_BIN="apps/tray-ui/src-tauri/target/release/sync-safe-vault-tray"
+          TRAY_SIZE=$(stat -f%z "$TRAY_BIN")
+          echo "sync-safe-vault-tray size: $TRAY_SIZE bytes"
+          test "$TRAY_SIZE" -le 15728640
+          ./scripts/build-macos-dmg.sh --skip-build --output "/tmp/SyncSafeVault-ci-${{ matrix.name }}.dmg"
+          DMG_SIZE=$(stat -f%z "/tmp/SyncSafeVault-ci-${{ matrix.name }}.dmg")
+          echo "DMG size: $DMG_SIZE bytes"
+          test "$DMG_SIZE" -le 15728640
+
+      - name: Verify Tauri tray binary size <= 15 MiB (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo build --release --manifest-path apps/tray-ui/src-tauri/Cargo.toml
+          $bin = "apps/tray-ui/src-tauri/target/release/sync-safe-vault-tray.exe"
+          $size = (Get-Item $bin).Length
+          Write-Host "sync-safe-vault-tray.exe size: $size bytes"
+          if ($size -gt 15728640) {
+            throw "Installer/binary size $size exceeds 15 MiB limit"
+          }

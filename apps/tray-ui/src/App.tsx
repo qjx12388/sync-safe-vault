@@ -188,6 +188,14 @@ export function App() {
     }
   };
 
+  const handleOpenFdaSettings = async () => {
+    try {
+      await ipc.open_fda_settings();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
   const handleAddFolderFromSettings = async () => {
     const trimmed = newPath.trim();
     if (!trimmed) return;
@@ -314,6 +322,7 @@ export function App() {
           onOpenOnboarding={() => setView("onboarding")}
           onOpenSettings={() => setSettingsOpen(true)}
           onRunDoctor={() => void handleRunDoctor()}
+          onOpenFdaSettings={() => void handleOpenFdaSettings()}
           onTogglePause={() => void handleTogglePause()}
           onToggleLocale={() => void handleToggleLocale()}
           onRefresh={() => void refreshState(false)}

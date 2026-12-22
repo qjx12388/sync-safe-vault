@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use sync_safe_core::config::{now_ns, now_sec, SsvConfig, StorePaths};
-use sync_safe_core::db::{list_watched_roots, open_store_db, verify_quick_check};
+use sync_safe_core::db::{
+    list_watched_roots, open_store_db, verify_quick_check, wal_passive_checkpoint,
+};
 use sync_safe_core::health::{probe_root, SystemProbeEnv};
 use sync_safe_core::restore::sweep_orphan_restore_temps;
 use sync_safe_core::snapshot::create_snapshot;
@@ -173,6 +175,7 @@ fn watcher_loop(state: Arc<DaemonState>, shutdown: Arc<AtomicBool>) {
 fn probe_loop(state: Arc<DaemonState>, shutdown: Arc<AtomicBool>) {
     let env = SystemProbeEnv;
     let mut watchdog = WatchdogState::new();
+    let mut idle_ticks: u64 = 0;
     while !shutdown.load(Ordering::SeqCst) {
         let cfg = state.cfg.lock().unwrap().clone();
         let interval = cfg.probe_interval_sec.max(5);
@@ -187,6 +190,10 @@ fn probe_loop(state: Arc<DaemonState>, shutdown: Arc<AtomicBool>) {
                     let sample = probe_root(&root, &env);
                     let recently_editing = false; // daemon updates this from active watcher events
                     let _ = watchdog.evaluate_disconnect(&conn, &sample, recently_editing, in_grace);
+                }
+                idle_ticks = idle_ticks.wrapping_add(1);
+                if idle_ticks % 10 == 0 {
+                    let _ = wal_passive_checkpoint(&conn);
                 }
             }
         }

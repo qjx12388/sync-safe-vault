@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Hardened Runtime entitlements for SyncSafeVault.
+       Intentionally declares zero network client/server entitlements
+       and zero library-validation or JIT relaxations. -->
+</dict>
+</plist>

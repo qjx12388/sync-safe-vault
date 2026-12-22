@@ -37,15 +37,42 @@ impl HealthProbeEnv for SystemProbeEnv {
         }
         #[cfg(windows)]
         {
-            Command::new("tasklist")
-                .args(["/FI", &format!("IMAGENAME eq {name}*")])
-                .output()
-                .map(|o| {
-                    String::from_utf8_lossy(&o.stdout)
-                        .to_ascii_lowercase()
-                        .contains(&name.to_ascii_lowercase())
-                })
-                .unwrap_or(false)
+            use windows_sys::Win32::Foundation::{CloseHandle, FALSE, INVALID_HANDLE_VALUE};
+            use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+                TH32CS_SNAPPROCESS,
+            };
+
+            let needle = name.to_ascii_lowercase();
+            unsafe {
+                let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+                if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+                    return false;
+                }
+                let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+                entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+                let mut found = false;
+                if Process32FirstW(snap, &mut entry) != FALSE {
+                    loop {
+                        let len = entry
+                            .szExeFile
+                            .iter()
+                            .position(|&c| c == 0)
+                            .unwrap_or(entry.szExeFile.len());
+                        let exe = String::from_utf16_lossy(&entry.szExeFile[..len])
+                            .to_ascii_lowercase();
+                        if exe.contains(&needle) {
+                            found = true;
+                            break;
+                        }
+                        if Process32NextW(snap, &mut entry) == FALSE {
+                            break;
+                        }
+                    }
+                }
+                CloseHandle(snap);
+                found
+            }
         }
     }
 
@@ -88,7 +115,74 @@ impl HealthProbeEnv for SystemProbeEnv {
         }
         #[cfg(windows)]
         {
-            true
+            use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR};
+            use windows_sys::Win32::NetworkManagement::IpHelper::{
+                GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
+                GAA_FLAG_SKIP_MULTICAST, IF_TYPE_SOFTWARE_LOOPBACK, IP_ADAPTER_ADDRESSES_LH,
+            };
+            use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+            use windows_sys::Win32::Networking::WinSock::{
+                AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6,
+            };
+
+            let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+            let mut buf_len: u32 = 16 * 1024;
+            let mut buf = vec![0u8; buf_len as usize];
+            unsafe {
+                let mut rc = GetAdaptersAddresses(
+                    AF_UNSPEC as u32,
+                    flags,
+                    std::ptr::null_mut(),
+                    buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH,
+                    &mut buf_len,
+                );
+                if rc == ERROR_BUFFER_OVERFLOW {
+                    buf.resize(buf_len as usize, 0);
+                    rc = GetAdaptersAddresses(
+                        AF_UNSPEC as u32,
+                        flags,
+                        std::ptr::null_mut(),
+                        buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH,
+                        &mut buf_len,
+                    );
+                }
+                if rc != NO_ERROR {
+                    return false;
+                }
+                let mut adapter = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+                while !adapter.is_null() {
+                    let a = &*adapter;
+                    if a.OperStatus == IfOperStatusUp && a.IfType != IF_TYPE_SOFTWARE_LOOPBACK {
+                        let mut unicast = a.FirstUnicastAddress;
+                        while !unicast.is_null() {
+                            let sa = (*unicast).Address.lpSockaddr;
+                            if !sa.is_null() {
+                                let family = (*sa).sa_family;
+                                if family == AF_INET {
+                                    let sin = &*(sa as *const SOCKADDR_IN);
+                                    let octets = sin.sin_addr.S_un.S_un_b;
+                                    let is_loopback = octets.s_b1 == 127;
+                                    let is_link_local = octets.s_b1 == 169 && octets.s_b2 == 254;
+                                    if !is_loopback && !is_link_local {
+                                        return true;
+                                    }
+                                } else if family == AF_INET6 {
+                                    let sin6 = &*(sa as *const SOCKADDR_IN6);
+                                    let bytes = sin6.sin6_addr.u.Byte;
+                                    let is_loopback = bytes == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+                                    let is_link_local = bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80;
+                                    if !is_loopback && !is_link_local {
+                                        return true;
+                                    }
+                                }
+                            }
+                            unicast = (*unicast).Next;
+                        }
+                    }
+                    adapter = a.Next;
+                }
+                false
+            }
         }
     }
 }
