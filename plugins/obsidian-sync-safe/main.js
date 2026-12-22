@@ -1,0 +1,131 @@
+"use strict";
+
+const { Notice, Plugin } = require("obsidian");
+
+const HEARTBEAT_PATH = ".obsidian/ssv-heartbeat.json";
+const CONFLICTS_DIR = ".ssv-conflicts";
+const HEARTBEAT_INTERVAL_MS = 30000;
+
+class SyncSafeVaultPlugin extends Plugin {
+  async onload() {
+    this.lastHeartbeatIso = null;
+    this.conflictCount = 0;
+
+    this.statusBarEl = this.addStatusBarItem();
+    this.statusBarEl.addClass("ssv-status-bar-item");
+    this.statusBarEl.setText("SSV: …");
+    this.statusBarEl.setAttr(
+      "title",
+      "SyncSafeVault local heartbeat & conflict monitor (zero network)"
+    );
+    this.statusBarEl.addEventListener("click", () => {
+      const hb = this.lastHeartbeatIso || "pending";
+      new Notice(
+        `SyncSafeVault — Conflicts: ${this.conflictCount} | Last heartbeat: ${hb}`
+      );
+    });
+
+    this.addCommand({
+      id: "ssv-write-heartbeat",
+      name: "Write SyncSafeVault heartbeat now",
+      callback: async () => {
+        await this.tick();
+        new Notice(
+          `SyncSafeVault heartbeat written (${this.conflictCount} conflicts)`
+        );
+      },
+    });
+
+    this.addCommand({
+      id: "ssv-check-conflicts",
+      name: "Check SyncSafeVault conflicts",
+      callback: async () => {
+        const count = await this.countConflicts();
+        this.conflictCount = count;
+        this.renderStatus();
+        new Notice(
+          count > 0
+            ? `SyncSafeVault: ${count} unresolved conflict(s) in ${CONFLICTS_DIR}/`
+            : "SyncSafeVault: 0 unresolved conflicts"
+        );
+      },
+    });
+
+    await this.tick();
+    this.registerInterval(
+      window.setInterval(() => {
+        void this.tick();
+      }, HEARTBEAT_INTERVAL_MS)
+    );
+  }
+
+  async tick() {
+    this.conflictCount = await this.countConflicts();
+    await this.writeHeartbeat();
+    this.renderStatus();
+  }
+
+  async countConflicts() {
+    try {
+      const adapter = this.app.vault.adapter;
+      const exists = await adapter.exists(CONFLICTS_DIR);
+      if (!exists) {
+        return 0;
+      }
+      const listed = await adapter.list(CONFLICTS_DIR);
+      const folders = Array.isArray(listed.folders) ? listed.folders : [];
+      return folders.length;
+    } catch (_err) {
+      return 0;
+    }
+  }
+
+  async writeHeartbeat() {
+    try {
+      const now = new Date();
+      const iso = now.toISOString();
+      const activeFile = this.app.workspace.getActiveFile();
+      const payload = {
+        plugin: "obsidian-sync-safe",
+        version: "0.2.0",
+        ts: Math.floor(now.getTime() / 1000),
+        iso,
+        vault_name: this.app.vault.getName(),
+        active_file: activeFile ? activeFile.path : null,
+        open_conflicts: this.conflictCount,
+      };
+      await this.app.vault.adapter.write(
+        HEARTBEAT_PATH,
+        JSON.stringify(payload, null, 2) + "\n"
+      );
+      this.lastHeartbeatIso = iso;
+    } catch (err) {
+      console.error("[obsidian-sync-safe] failed to write heartbeat:", err);
+    }
+  }
+
+  renderStatus() {
+    if (!this.statusBarEl) {
+      return;
+    }
+    if (this.conflictCount > 0) {
+      this.statusBarEl.setText(`SSV: ${this.conflictCount} conflict${this.conflictCount === 1 ? "" : "s"}`);
+      this.statusBarEl.setAttr(
+        "title",
+        `Unresolved conflicts in ${CONFLICTS_DIR}/ — last heartbeat ${this.lastHeartbeatIso || "pending"}`
+      );
+    } else {
+      this.statusBarEl.setText("SSV: OK");
+      this.statusBarEl.setAttr(
+        "title",
+        `Heartbeat OK (${this.lastHeartbeatIso || "pending"}) — 0 conflicts`
+      );
+    }
+  }
+
+  onunload() {
+    this.statusBarEl = null;
+  }
+}
+
+module.exports = SyncSafeVaultPlugin;

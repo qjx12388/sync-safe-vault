@@ -1,0 +1,19 @@
+[package]
+name = "sync-safe-vault-tray"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sync-safe-core = { path = "../../../crates/sync-safe-core" }
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = "symbols"

@@ -1,0 +1,16 @@
+[package]
+name = "sync-safe-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "sync_safe_ffi"
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[dependencies]
+rusqlite.workspace = true
+sync-safe-core = { path = "../sync-safe-core" }
+
+[dev-dependencies]
+tempfile = "3"

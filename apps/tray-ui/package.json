@@ -1,0 +1,22 @@
+{
+  "name": "sync-safe-vault-tray-ui",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "preview": "vite preview --port 1420 --strictPort",
+    "check-i18n": "node --experimental-strip-types -e \"import('./src/i18n.ts').then(m => { const en = Object.keys(m.en).sort(); const zh = Object.keys(m.zhCN).sort(); const missZh = en.filter(k => !zh.includes(k)); const missEn = zh.filter(k => !en.includes(k)); console.log({ en: en.length, zh: zh.length, missZh, missEn }); if (missZh.length || missEn.length) process.exit(1); })\""
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.2.0",
+    "preact": "^10.25.4"
+  },
+  "devDependencies": {
+    "@preact/preset-vite": "^2.9.3",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0"
+  }
+}

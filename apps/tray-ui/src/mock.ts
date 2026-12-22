@@ -1,0 +1,579 @@
+import type {
+  AlertRecord,
+  ConflictDiff,
+  ConflictMergePreview,
+  ConflictRecord,
+  ConflictResolution,
+  DashboardState,
+  DoctorReport,
+  LicenseStatus,
+  RestoreJobStatus,
+  RestorePreviewSpec,
+  RestorePreviewSummary,
+  SnapshotRecord,
+  TrashCursor,
+  TrashItem,
+  TrashQueryFilter,
+  TrashQueryResult,
+  TrashScanResult,
+  WatchedRoot,
+  WatchHealth,
+} from "./ipc";
+
+const GIB = 1024 * 1024 * 1024;
+const MIB = 1024 * 1024;
+
+let paused = false;
+let locale = "en";
+let onboardingDone = true;
+const storeDir = "/Users/demo/.local/share/sync-safe-vault";
+
+let license: LicenseStatus = {
+  active: true,
+  tier: "personal_lifetime",
+  holder: "Demo Local Vault",
+  license_id: "lic-demo-001",
+  issued_at: new Date(Date.now() - 86400_000 * 14).toISOString(),
+  read_restore_unlocked: true,
+  max_watched_roots: null,
+};
+
+let healthList: WatchHealth[] = [
+  {
+    root_id: "root-obsidian",
+    path: "/Users/demo/Library/Mobile Documents/iCloud~md~obsidian/Documents/MainVault",
+    profile: "obsidian",
+    health_state: "warning",
+    last_heartbeat_at: new Date(Date.now() - 18 * 60_000).toISOString(),
+    last_snapshot_at: new Date(Date.now() - 4 * 60_000).toISOString(),
+    snapshot_count: 142,
+    store_bytes: Math.floor(1.42 * GIB),
+    quota_bytes: 20 * GIB,
+    open_alerts: 1,
+    open_conflicts: 2,
+    dataless_count: 3,
+    message: "Heartbeat older than 15m while online",
+  },
+  {
+    root_id: "root-creative",
+    path: "/Users/demo/OneDrive/DesignAssets",
+    profile: "creative",
+    health_state: "healthy",
+    last_heartbeat_at: new Date(Date.now() - 35_000).toISOString(),
+    last_snapshot_at: new Date(Date.now() - 2 * 60_000).toISOString(),
+    snapshot_count: 68,
+    store_bytes: Math.floor(4.85 * GIB),
+    quota_bytes: 20 * GIB,
+    open_alerts: 0,
+    open_conflicts: 0,
+    dataless_count: 0,
+    message: null,
+  },
+  {
+    root_id: "root-docs",
+    path: "/Users/demo/Dropbox/WorkDocs",
+    profile: "general",
+    health_state: "healthy",
+    last_heartbeat_at: new Date(Date.now() - 42_000).toISOString(),
+    last_snapshot_at: new Date(Date.now() - 9 * 60_000).toISOString(),
+    snapshot_count: 54,
+    store_bytes: Math.floor(0.92 * GIB),
+    quota_bytes: 20 * GIB,
+    open_alerts: 0,
+    open_conflicts: 0,
+    dataless_count: 0,
+    message: null,
+  },
+];
+
+let alerts: AlertRecord[] = [
+  {
+    id: "alert-101",
+    root_id: "root-obsidian",
+    kind: "silent_disconnect",
+    severity: "warning",
+    affected_count: 14,
+    pinned_snapshot_id: "snap-pre-101",
+    created_at: new Date(Date.now() - 12 * 60_000).toISOString(),
+    acked_at: null,
+    snoozed_until: null,
+  },
+];
+
+let conflicts: ConflictRecord[] = [
+  {
+    id: "conf-1",
+    root_id: "root-obsidian",
+    rel_path: "Projects/2026-Roadmap.md",
+    quarantine_dir: "/Users/demo/MainVault/.ssv-conflicts/20261222-conf1",
+    local_blake3: "8d3e4f9a1c2b7e6d5a4f3c2b1a0987654321fedcba9876543210abcdef123456",
+    incoming_blake3: "2a1b9c8d7e6f5a4b3c2d1e0f9876543210abcdef0123456789fedcba6543210f",
+    created_at: new Date(Date.now() - 25 * 60_000).toISOString(),
+    resolved_at: null,
+    resolution: null,
+  },
+  {
+    id: "conf-2",
+    root_id: "root-obsidian",
+    rel_path: "Assets/Architecture-Diagram.png",
+    quarantine_dir: "/Users/demo/MainVault/.ssv-conflicts/20261222-conf2",
+    local_blake3: "aa91bb82cc73dd64ee55ff4600112233445566778899aabbccddeeff00112233",
+    incoming_blake3: "ff00ee11dd22cc33bb44aa5599887766554433221100ffeeddccbbaa99887766",
+    created_at: new Date(Date.now() - 52 * 60_000).toISOString(),
+    resolved_at: null,
+    resolution: null,
+  },
+];
+
+const conflictDiffs: Record<string, ConflictDiff> = {
+  "conf-1": {
+    id: "conf-1",
+    rel_path: "Projects/2026-Roadmap.md",
+    is_binary: false,
+    too_large: false,
+    local_size: 4820,
+    incoming_size: 5112,
+    local_blake3: conflicts[0]!.local_blake3,
+    incoming_blake3: conflicts[0]!.incoming_blake3,
+    unified_diff: [
+      "--- local/Projects/2026-Roadmap.md",
+      "+++ incoming/Projects/2026-Roadmap.md",
+      "@@ -12,9 +12,11 @@",
+      " ## Q1 Milestones",
+      " - [x] FastCDC + BLAKE3 streaming chunk store",
+      "-- [ ] Release v0.1 macOS menu-bar tray",
+      "+- [x] Release v0.1 macOS menu-bar tray",
+      " - [x] Atomic resumable bulk restorer",
+      " ",
+      " ## Recovery SLO",
+      "-- Verified on 10,000 deleted notes",
+      "+- Verified on 15,000 deleted notes (cursor pages)",
+      "+- Zero 4 MiB ceiling verified with 50 MiB YAML payload",
+      " - Offline Ed25519 license check only",
+    ].join("\n"),
+  },
+  "conf-2": {
+    id: "conf-2",
+    rel_path: "Assets/Architecture-Diagram.png",
+    is_binary: true,
+    too_large: false,
+    local_size: 1_842_331,
+    incoming_size: 2_104_889,
+    local_blake3: conflicts[1]!.local_blake3,
+    incoming_blake3: conflicts[1]!.incoming_blake3,
+    unified_diff: null,
+  },
+};
+
+const TRASH_EXTS = [".md", ".canvas", ".pdf", ".png", ".yaml", ".docx", ".mp4", ".zip"];
+let cachedScan: { scan_id: string; items: TrashItem[]; total_bytes: number } | null = null;
+const jobs = new Map<string, RestoreJobStatus & { timer?: number }>();
+
+function ensureScan(sources: string[]): { scan_id: string; items: TrashItem[]; total_bytes: number } {
+  const count = 15_000;
+  const nowNs = Date.now() * 1e6;
+  const items: TrashItem[] = [];
+  let totalBytes = 0;
+  const srcList = sources.length > 0 ? sources : ["macos_trash", "snapshot_diff"];
+  for (let i = 0; i < count; i++) {
+    const ext = TRASH_EXTS[i % TRASH_EXTS.length]!;
+    const source_kind = srcList[i % srcList.length]!;
+    const folder = i % 3 === 0 ? "MainVault/DailyNotes" : i % 3 === 1 ? "DesignAssets/Exports" : "WorkDocs/2026";
+    const size_bytes = ext === ".mp4" ? 18 * MIB + (i % 50) * 90_000 : 2_048 + ((i * 7919) % 480_000);
+    const id = count - i; // descending id aligned with descending time
+    const deleted_at_ns = nowNs - i * 18_000 * 1e6; // spaced 18s apart
+    const missing = i % 211 === 0;
+    const confidence = missing ? "missing" : i % 7 === 0 ? "inferred" : "exact";
+    const name =
+      i % 19 === 0
+        ? `会议纪要-${String(id).padStart(5, "0")}${ext}`
+        : `document-${String(id).padStart(5, "0")}${ext}`;
+    items.push({
+      id,
+      scan_id: "scan-mock-1",
+      source_kind,
+      orig_path: `/Users/demo/${folder}/${name}`,
+      path_confidence: confidence,
+      payload_ref: missing ? null : `/Users/demo/.Trash/${name}`,
+      ext,
+      size_bytes,
+      deleted_at_ns,
+    });
+    totalBytes += size_bytes;
+  }
+  cachedScan = { scan_id: "scan-mock-1", items, total_bytes: totalBytes };
+  return cachedScan;
+}
+
+function globToRegex(glob: string): RegExp {
+  const escaped = glob
+    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+    .replace(/\*\*/g, "__DBLSTAR__")
+    .replace(/\*/g, "[^/]*")
+    .replace(/\?/g, ".")
+    .replace(/__DBLSTAR__/g, ".*");
+  return new RegExp(escaped, "i");
+}
+
+function applyFilter(items: TrashItem[], filter: TrashQueryFilter): TrashItem[] {
+  const re = filter.glob?.trim() ? globToRegex(filter.glob.trim()) : null;
+  const exts = filter.exts?.length ? new Set(filter.exts.map((e) => e.toLowerCase())) : null;
+  return items.filter((item) => {
+    if (filter.since_ns !== undefined && item.deleted_at_ns < filter.since_ns) return false;
+    if (filter.until_ns !== undefined && item.deleted_at_ns > filter.until_ns) return false;
+    if (filter.source_kind && item.source_kind !== filter.source_kind) return false;
+    if (filter.missing_only && item.payload_ref !== null) return false;
+    if (filter.min_bytes !== undefined && item.size_bytes < filter.min_bytes) return false;
+    if (filter.max_bytes !== undefined && item.size_bytes > filter.max_bytes) return false;
+    if (exts && !exts.has(item.ext.toLowerCase())) return false;
+    if (re && !re.test(item.orig_path)) return false;
+    return true;
+  });
+}
+
+function buildDashboard(): DashboardState {
+  const open_alerts = alerts.filter((a) => !a.acked_at).length;
+  const open_conflicts = conflicts.filter((c) => !c.resolved_at).length;
+  const total_store_bytes = healthList.reduce((acc, r) => acc + r.store_bytes, 0);
+  const total_quota_bytes = 20 * GIB;
+  return {
+    health: healthList.map((h) => ({
+      ...h,
+      health_state: paused ? "paused" : h.health_state,
+      open_alerts: alerts.filter((a) => a.root_id === h.root_id && !a.acked_at).length,
+      open_conflicts: conflicts.filter((c) => c.root_id === h.root_id && !c.resolved_at).length,
+    })),
+    open_alerts,
+    open_conflicts,
+    paused,
+    license,
+    total_store_bytes,
+    total_quota_bytes,
+    store_dir: storeDir,
+    onboarding_done: onboardingDone,
+    locale,
+  };
+}
+
+function startJobTicker(job: RestoreJobStatus & { timer?: number }) {
+  if (job.timer !== undefined) window.clearInterval(job.timer);
+  job.status = "running";
+  job.timer = window.setInterval(() => {
+    if (job.status !== "running") {
+      if (job.timer !== undefined) window.clearInterval(job.timer);
+      job.timer = undefined;
+      return;
+    }
+    const step = Math.max(1, Math.ceil(job.total_items / 18));
+    job.done_items = Math.min(job.total_items - job.failed_items, job.done_items + step);
+    if (job.done_items + job.failed_items >= job.total_items) {
+      job.status = "completed";
+      if (job.timer !== undefined) window.clearInterval(job.timer);
+      job.timer = undefined;
+    }
+  }, 300);
+}
+
+export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  await new Promise((r) => setTimeout(r, 40));
+
+  switch (cmd) {
+    case "get_dashboard_state":
+      return buildDashboard() as T;
+    case "get_health_all":
+      return buildDashboard().health as T;
+    case "add_watch_root": {
+      const path = String(args?.path ?? "").trim();
+      const profile = String(args?.profile ?? "general");
+      const heartbeatGlob = (args?.heartbeatGlob as string | null | undefined) ?? null;
+      const id = `root-${Date.now()}`;
+      healthList = [
+        ...healthList,
+        {
+          root_id: id,
+          path,
+          profile,
+          health_state: "healthy",
+          last_heartbeat_at: new Date().toISOString(),
+          last_snapshot_at: new Date().toISOString(),
+          snapshot_count: 1,
+          store_bytes: 12 * MIB,
+          quota_bytes: 20 * GIB,
+          open_alerts: 0,
+          open_conflicts: 0,
+          dataless_count: 0,
+          message: null,
+        },
+      ];
+      const rec: WatchedRoot = { id, path, profile, heartbeat_glob: heartbeatGlob };
+      return rec as T;
+    }
+    case "remove_watch_root": {
+      const id = String(args?.id ?? "");
+      healthList = healthList.filter((h) => h.root_id !== id);
+      return true as T;
+    }
+    case "create_snapshot": {
+      const rootId = String(args?.rootId ?? "");
+      healthList = healthList.map((h) =>
+        h.root_id === rootId
+          ? { ...h, snapshot_count: h.snapshot_count + 1, last_snapshot_at: new Date().toISOString() }
+          : h,
+      );
+      const snap: SnapshotRecord = {
+        id: `snap-${Date.now()}`,
+        root_id: rootId,
+        reason: String(args?.reason ?? "manual"),
+        pinned: Boolean(args?.pin),
+        created_at: new Date().toISOString(),
+      };
+      return snap as T;
+    }
+    case "list_alerts": {
+      const openOnly = Boolean(args?.openOnly);
+      return (openOnly ? alerts.filter((a) => !a.acked_at) : alerts) as T;
+    }
+    case "ack_alert": {
+      const id = String(args?.id ?? "");
+      alerts = alerts.map((a) => (a.id === id ? { ...a, acked_at: new Date().toISOString() } : a));
+      healthList = healthList.map((h) => ({
+        ...h,
+        open_alerts: alerts.filter((a) => a.root_id === h.root_id && !a.acked_at).length,
+        health_state:
+          alerts.some((a) => a.root_id === h.root_id && !a.acked_at) ? h.health_state : "healthy",
+      }));
+      return true as T;
+    }
+    case "snooze_root": {
+      const rootId = String(args?.rootId ?? "");
+      const seconds = Number(args?.seconds ?? 3600);
+      const until = new Date(Date.now() + seconds * 1000).toISOString();
+      alerts = alerts.map((a) => (a.root_id === rootId ? { ...a, snoozed_until: until } : a));
+      return true as T;
+    }
+    case "trash_scan_start": {
+      const sources = (args?.sources as string[]) ?? ["macos_trash", "snapshot_diff"];
+      const scan = ensureScan(sources);
+      const res: TrashScanResult = {
+        scan_id: scan.scan_id,
+        total_items: scan.items.length,
+        total_bytes: scan.total_bytes,
+      };
+      return res as T;
+    }
+    case "trash_query": {
+      if (!cachedScan) ensureScan(["macos_trash", "snapshot_diff"]);
+      const filter = (args?.filters as TrashQueryFilter) ?? {};
+      const cursor = (args?.cursor as TrashCursor | null) ?? null;
+      const limit = Math.min(500, Math.max(1, Number(args?.limit ?? 200)));
+      const filtered = applyFilter(cachedScan!.items, filter);
+      const afterCursor = cursor
+        ? filtered.filter(
+            (it) =>
+              it.deleted_at_ns < cursor.deleted_at_ns ||
+              (it.deleted_at_ns === cursor.deleted_at_ns && it.id < cursor.id),
+          )
+        : filtered;
+      const page = afterCursor.slice(0, limit);
+      const last = page[page.length - 1];
+      const next_cursor: TrashCursor | null =
+        afterCursor.length > limit && last ? { deleted_at_ns: last.deleted_at_ns, id: last.id } : null;
+      const res: TrashQueryResult = {
+        items: page,
+        next_cursor,
+        total_estimate: filtered.length,
+      };
+      return res as T;
+    }
+    case "restore_preview": {
+      if (!cachedScan) ensureScan(["macos_trash", "snapshot_diff"]);
+      const spec = args?.spec as RestorePreviewSpec;
+      const matched = applyFilter(cachedScan!.items, spec.filter ?? {});
+      const missing_payloads = matched.filter((it) => it.payload_ref === null).length;
+      const total_bytes = matched.reduce((acc, it) => acc + it.size_bytes, 0);
+      const job_id = `job-${Date.now()}`;
+      const summary: RestorePreviewSummary = {
+        job_id,
+        total_items: matched.length,
+        total_bytes,
+        conflicts: Math.min(matched.length, Math.floor(matched.length * 0.04)),
+        free_bytes: 184 * GIB,
+        missing_payloads,
+      };
+      jobs.set(job_id, {
+        job_id,
+        status: "preview",
+        total_items: matched.length,
+        done_items: 0,
+        failed_items: missing_payloads,
+        conflict_policy: spec.conflict_policy,
+        source: spec.scan_id,
+        dest_override: spec.dest_override ?? null,
+      });
+      return summary as T;
+    }
+    case "restore_start": {
+      const jobId = String(args?.jobId ?? "");
+      const job = jobs.get(jobId);
+      if (!job) throw new Error(`Unknown job ${jobId}`);
+      startJobTicker(job);
+      return { ...job, timer: undefined } as T;
+    }
+    case "restore_pause": {
+      const jobId = String(args?.jobId ?? "");
+      const job = jobs.get(jobId);
+      if (!job) throw new Error(`Unknown job ${jobId}`);
+      job.status = "paused";
+      if (job.timer !== undefined) window.clearInterval(job.timer);
+      job.timer = undefined;
+      return { ...job, timer: undefined } as T;
+    }
+    case "restore_resume": {
+      const jobId = String(args?.jobId ?? "");
+      const job = jobs.get(jobId);
+      if (!job) throw new Error(`Unknown job ${jobId}`);
+      startJobTicker(job);
+      return { ...job, timer: undefined } as T;
+    }
+    case "restore_cancel": {
+      const jobId = String(args?.jobId ?? "");
+      const job = jobs.get(jobId);
+      if (!job) throw new Error(`Unknown job ${jobId}`);
+      job.status = "cancelled";
+      if (job.timer !== undefined) window.clearInterval(job.timer);
+      job.timer = undefined;
+      return { ...job, timer: undefined } as T;
+    }
+    case "restore_status": {
+      const jobId = String(args?.jobId ?? "");
+      const job = jobs.get(jobId);
+      if (!job) throw new Error(`Unknown job ${jobId}`);
+      return { ...job, timer: undefined } as T;
+    }
+    case "conflicts_list": {
+      const openOnly = Boolean(args?.openOnly);
+      return (openOnly ? conflicts.filter((c) => !c.resolved_at) : conflicts) as T;
+    }
+    case "conflicts_diff": {
+      const id = String(args?.id ?? "");
+      const diff = conflictDiffs[id];
+      if (!diff) throw new Error(`Conflict ${id} not found`);
+      return diff as T;
+    }
+    case "conflicts_merge_preview": {
+      const id = String(args?.id ?? "");
+      const diff = conflictDiffs[id];
+      if (!diff) throw new Error(`Conflict ${id} not found`);
+      const preview: ConflictMergePreview = diff.is_binary
+        ? {
+            id: diff.id,
+            rel_path: diff.rel_path,
+            base_snapshot_id: null,
+            base_found: false,
+            is_binary: true,
+            too_large: false,
+            conflict_count: 0,
+            clean_merge: false,
+            merged_text: null,
+          }
+        : {
+            id: diff.id,
+            rel_path: diff.rel_path,
+            base_snapshot_id: "snap-base-001",
+            base_found: true,
+            is_binary: false,
+            too_large: false,
+            conflict_count: 0,
+            clean_merge: true,
+            merged_text: [
+              "## Q1 Milestones",
+              "- [x] FastCDC + BLAKE3 streaming chunk store",
+              "- [x] Release v0.1 macOS menu-bar tray",
+              "- [x] Atomic resumable bulk restorer",
+              "",
+              "## Recovery SLO",
+              "- Verified on 15,000 deleted notes (cursor pages)",
+              "- Zero 4 MiB ceiling verified with 50 MiB YAML payload",
+              "- Offline Ed25519 license check only",
+            ].join("\n"),
+          };
+      return preview as T;
+    }
+    case "conflicts_resolve": {
+      const id = String(args?.id ?? "");
+      const policy = String(args?.policy ?? "local") as ConflictResolution;
+      const now = new Date().toISOString();
+      let updated: ConflictRecord | undefined;
+      conflicts = conflicts.map((c) => {
+        if (c.id !== id) return c;
+        updated = { ...c, resolved_at: now, resolution: policy };
+        return updated;
+      });
+      if (!updated) throw new Error(`Conflict ${id} not found`);
+      return updated as T;
+    }
+    case "doctor_run": {
+      const report: DoctorReport = {
+        ok: true,
+        os: "macos",
+        arch: "arm64",
+        disk_free_bytes: 184 * GIB,
+        disk_total_bytes: 512 * GIB,
+        trash_accessible: true,
+        fda_hint:
+          "Grant Full Disk Access to SyncSafeVault in System Settings if ~/.Trash or iCloud Drive returns permission errors.",
+        db_quick_check: "ok",
+        roots_checked: healthList.length,
+        findings: [
+          {
+            level: "ok",
+            code: "sqlite_integrity",
+            message: "manifest.sqlite PRAGMA quick_check returned ok (WAL + synchronous=FULL).",
+          },
+          {
+            level: "warning",
+            code: "dataless_placeholders",
+            message: "3 SF_DATALESS cloud-only placeholders detected inside MainVault.",
+          },
+          {
+            level: "info",
+            code: "zero_outbound_net",
+            message: "v0.1 offline mode active: 0 outbound network sockets.",
+          },
+        ],
+      };
+      return report as T;
+    }
+    case "license_status":
+      return license as T;
+    case "license_activate": {
+      const key = String(args?.key ?? "").trim();
+      if (!key.startsWith("SSV1.") || key.split(".").length !== 3) {
+        throw new Error("Invalid offline license format (expected SSV1.<payload>.<signature>)");
+      }
+      license = {
+        active: true,
+        tier: "personal_lifetime",
+        holder: "Offline Verified User",
+        license_id: `lic-${Date.now()}`,
+        issued_at: new Date().toISOString(),
+        read_restore_unlocked: true,
+        max_watched_roots: null,
+      };
+      return license as T;
+    }
+    case "set_locale":
+      locale = String(args?.locale ?? "en");
+      return true as T;
+    case "set_onboarding_done":
+      onboardingDone = Boolean(args?.done);
+      return true as T;
+    case "set_paused":
+      paused = Boolean(args?.paused);
+      return true as T;
+    case "quit_app":
+      return undefined as T;
+    default:
+      throw new Error(`Unhandled mock IPC command: ${cmd}`);
+  }
+}

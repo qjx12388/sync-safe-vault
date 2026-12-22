@@ -1,0 +1,34 @@
+# Rust build artifacts
+target/
+apps/tray-ui/src-tauri/target/
+apps/tray-ui/src-tauri/gen/
+
+# Frontend build artifacts & dependencies
+apps/tray-ui/node_modules/
+apps/tray-ui/dist/
+node_modules/
+dist/
+
+# Packaged installers & temporary outputs
+*.dmg
+*.msi
+*.app/
+*.exe
+*.dylib
+*.a
+*.so
+*.rlib
+*.sqlite*
+*.db-wal
+*.db-shm
+
+# OS / editor noise & local secrets
+.DS_Store
+*.log
+.env
+.env.*
+*.pem
+*.p12
+*.pfx
+*.cer
+*.key

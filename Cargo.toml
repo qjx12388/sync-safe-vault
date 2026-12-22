@@ -1,0 +1,47 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/sync-safe-core",
+  "crates/sync-safe-ffi",
+  "crates/ssvd",
+  "crates/ssv",
+]
+exclude = [
+  "apps/tray-ui/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+anyhow = "1"
+base64 = "0.22"
+blake3 = "1.8"
+chacha20poly1305 = "0.10"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive"] }
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+fastcdc = "3.2"
+globset = "0.4"
+libc = "0.2"
+notify = "8"
+rand = "0.8"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+similar = "2"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net", "signal", "fs"] }
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+walkdir = "2"
+zstd = "0.13"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = "symbols"

@@ -1,0 +1,17 @@
+[package]
+name = "ssvd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+libc.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sync-safe-core = { path = "../sync-safe-core" }
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
