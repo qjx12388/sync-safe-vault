@@ -1,4 +1,16 @@
-export type Locale = "en" | "zh-CN";
+import { ja } from "./locales/ja.ts";
+import { ko } from "./locales/ko.ts";
+import { es } from "./locales/es.ts";
+
+export type Locale = "en" | "zh-CN" | "ja" | "ko" | "es";
+
+export const SUPPORTED_LOCALES: { code: Locale; label: string }[] = [
+  { code: "en", label: "English" },
+  { code: "zh-CN", label: "简体中文" },
+  { code: "ja", label: "日本語" },
+  { code: "ko", label: "한국어" },
+  { code: "es", label: "Español" },
+];
 
 export const en = {
   // App & brand
@@ -106,8 +118,8 @@ export const en = {
   "tray.actions.pause1h": "Pause 1h",
   "tray.actions.resume": "Resume",
   "tray.actions.pauseTip": "Temporarily pause background watching & auto-snapshots",
-  "tray.actions.locale": "中文",
-  "tray.actions.localeTip": "Switch interface language between English and Simplified Chinese",
+  "tray.actions.locale": "Language",
+  "tray.actions.localeTip": "Switch interface language across English, 简体中文, 日本語, 한국어, and Español",
   "tray.actions.settings": "Settings",
   "tray.actions.settingsTip": "Manage folders, offline license key, and setup wizard",
   "tray.actions.onboarding": "Setup Wizard",
@@ -116,6 +128,48 @@ export const en = {
   "tray.pausedBanner": "Watching is paused — existing snapshots remain safe and restorable.",
   "tray.pausedToast": "Background protection paused",
   "tray.resumedToast": "Background protection resumed",
+
+  // Desktop shell & Local Apps Discovery
+  "desk.navOverview": "Overview & Health",
+  "desk.navApps": "Apps & Folders",
+  "desk.navRestore": "Bulk Restore",
+  "desk.navConflicts": "Conflicts",
+  "desk.navSettings": "Settings & CLI",
+  "desk.zeroNetPill": "Zero-Network Local",
+  "desk.themeToggle": "Theme",
+  "desk.pauseBtn": "Pause Monitoring",
+  "desk.resumeBtn": "Resume Monitoring",
+  "desk.appsTitle": "Local Apps & Folders",
+  "desk.appsSub": "{installed} installed apps detected · {monitored} folders actively monitored",
+  "desk.rescan": "Rescan",
+  "desk.addFolder": "Add Custom Folder",
+  "desk.enableAll": "Enable All Detected",
+  "desk.catAll": "All",
+  "desk.catNotes": "Notes",
+  "desk.catOffice": "Office",
+  "desk.catCreative": "Creative",
+  "desk.catCloud": "Cloud Drives",
+  "desk.catCustom": "Custom",
+  "desk.statusInstalled": "Installed",
+  "desk.statusMonitoring": "Monitoring",
+  "desk.statusPaused": "Paused",
+  "desk.statusMissing": "Not Detected",
+  "desk.noPathDetected": "App installed — pick a custom folder to start monitoring.",
+  "desk.chooseFolder": "Choose Folder",
+  "desk.enabledToast": "Monitoring enabled for {name}",
+  "desk.disabledToast": "Monitoring paused for {name} (snapshots kept)",
+  "desk.enableAllToast": "Enabled monitoring for {n} detected folders",
+  "desk.cliTitle": "Command-Line Mode (`ssv` & `ssvd`)",
+  "desk.cliSub": "Keep full CLI automation alongside the desktop vault.",
+  "desk.cliInstallBtn": "Install `ssv` to PATH",
+  "desk.cliInstalled": "Linked",
+  "desk.cliMissing": "Not Linked",
+  "desk.cliLinkedToast": "Linked ssv & ssvd to {path}",
+  "desk.lightLabel": "Warm Stone",
+  "desk.darkLabel": "Archival Slate",
+  "desk.themeSystem": "Follow System",
+  "desk.sepiaLabel": "Manuscript Sepia",
+  "desk.forestLabel": "Evergreen Night",
 
   // Alert kinds
   "alert.kind.silent_disconnect": "Silent disconnect",
@@ -495,8 +549,8 @@ export const zhCN: Record<MessageKey, string> = {
   "tray.actions.pause1h": "暂停 1h",
   "tray.actions.resume": "恢复监控",
   "tray.actions.pauseTip": "临时暂停后台监控与自动快照",
-  "tray.actions.locale": "EN",
-  "tray.actions.localeTip": "在英文与简体中文之间即时切换界面语言",
+  "tray.actions.locale": "语言",
+  "tray.actions.localeTip": "在 English、简体中文、日本語、한국어 和 Español 之间切换界面语言",
   "tray.actions.settings": "设置",
   "tray.actions.settingsTip": "管理监控目录、离线许可证及引导向导",
   "tray.actions.onboarding": "设置向导",
@@ -505,6 +559,48 @@ export const zhCN: Record<MessageKey, string> = {
   "tray.pausedBanner": "后台监控已暂停——已有快照依然安全且随时可恢复。",
   "tray.pausedToast": "后台防护已暂停",
   "tray.resumedToast": "后台防护已恢复",
+
+  // Desktop shell & Local Apps Discovery
+  "desk.navOverview": "总览与健康",
+  "desk.navApps": "应用与目录",
+  "desk.navRestore": "批量恢复",
+  "desk.navConflicts": "冲突隔离区",
+  "desk.navSettings": "设置与 CLI",
+  "desk.zeroNetPill": "零联网 · 纯本地",
+  "desk.themeToggle": "主题",
+  "desk.pauseBtn": "暂停监控",
+  "desk.resumeBtn": "恢复监控",
+  "desk.appsTitle": "本地应用与监控目录",
+  "desk.appsSub": "本机已检测到 {installed} 个支持的应用 · {monitored} 个目录正在监控",
+  "desk.rescan": "重新扫描",
+  "desk.addFolder": "添加自定义目录",
+  "desk.enableAll": "一键启用全部已检测",
+  "desk.catAll": "全部",
+  "desk.catNotes": "笔记",
+  "desk.catOffice": "办公",
+  "desk.catCreative": "创作",
+  "desk.catCloud": "云盘",
+  "desk.catCustom": "自定义",
+  "desk.statusInstalled": "已安装",
+  "desk.statusMonitoring": "监控中",
+  "desk.statusPaused": "已暂停",
+  "desk.statusMissing": "未检测到",
+  "desk.noPathDetected": "已检测到应用，请选择一个目录开始监控。",
+  "desk.chooseFolder": "选择目录",
+  "desk.enabledToast": "已开启 {name} 监控",
+  "desk.disabledToast": "已暂停 {name} 监控（历史快照已保留）",
+  "desk.enableAllToast": "已启用 {n} 个检测到的目录",
+  "desk.cliTitle": "命令行模式（`ssv` 与 `ssvd`）",
+  "desk.cliSub": "与桌面应用共享同一本地保险库与监控配置。",
+  "desk.cliInstallBtn": "安装 `ssv` 到 PATH",
+  "desk.cliInstalled": "已链接",
+  "desk.cliMissing": "未链接",
+  "desk.cliLinkedToast": "已将 ssv 与 ssvd 链接到 {path}",
+  "desk.lightLabel": "暖石浅色",
+  "desk.darkLabel": "档案深灰",
+  "desk.themeSystem": "跟随系统",
+  "desk.sepiaLabel": "羊皮纸棕",
+  "desk.forestLabel": "常青暗夜",
 
   // Alert kinds
   "alert.kind.silent_disconnect": "静默断连",
@@ -776,14 +872,30 @@ export const zhCN: Record<MessageKey, string> = {
   "onboarding.finishedToast": "设置已完成——SyncSafeVault 已就绪",
 };
 
-const catalogs: Record<Locale, Record<MessageKey, string>> = {
+export const catalogs: Record<Locale, Record<MessageKey, string>> = {
   en,
   "zh-CN": zhCN,
+  ja,
+  ko,
+  es,
+};
+
+const INTL_TAGS: Record<Locale, string> = {
+  en: "en-US",
+  "zh-CN": "zh-CN",
+  ja: "ja-JP",
+  ko: "ko-KR",
+  es: "es-ES",
 };
 
 export function normalizeLocale(raw?: string | null): Locale {
   if (!raw) return "en";
-  return raw.toLowerCase().startsWith("zh") ? "zh-CN" : "en";
+  const lower = raw.trim().toLowerCase();
+  if (lower.startsWith("zh")) return "zh-CN";
+  if (lower.startsWith("ja")) return "ja";
+  if (lower.startsWith("ko")) return "ko";
+  if (lower.startsWith("es")) return "es";
+  return "en";
 }
 
 export function t(
@@ -844,7 +956,7 @@ export function formatTimestampNs(locale: Locale, ns: number): string {
   const ms = Math.floor(ns / 1e6);
   const d = new Date(ms);
   if (!Number.isFinite(d.getTime())) return "—";
-  return new Intl.DateTimeFormat(locale === "zh-CN" ? "zh-CN" : "en-US", {
+  return new Intl.DateTimeFormat(INTL_TAGS[locale] ?? "en-US", {
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
@@ -867,7 +979,7 @@ export function formatIsoShort(locale: Locale, iso: string | number | null | und
       : Date.parse(iso);
   const d = new Date(ms);
   if (!Number.isFinite(d.getTime())) return String(iso);
-  return new Intl.DateTimeFormat(locale === "zh-CN" ? "zh-CN" : "en-US", {
+  return new Intl.DateTimeFormat(INTL_TAGS[locale] ?? "en-US", {
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",

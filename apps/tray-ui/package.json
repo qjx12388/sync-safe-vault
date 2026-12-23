@@ -8,7 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "preview": "vite preview --port 1420 --strictPort",
-    "check-i18n": "node --experimental-strip-types -e \"import('./src/i18n.ts').then(m => { const en = Object.keys(m.en).sort(); const zh = Object.keys(m.zhCN).sort(); const missZh = en.filter(k => !zh.includes(k)); const missEn = zh.filter(k => !en.includes(k)); console.log({ en: en.length, zh: zh.length, missZh, missEn }); if (missZh.length || missEn.length) process.exit(1); })\""
+    "check-i18n": "node --experimental-strip-types -e \"import('./src/i18n.ts').then(m => { const base = Object.keys(m.en).sort(); const ph = s => (s.match(/\\{[a-zA-Z0-9_]+\\}/g) || []).sort().join(','); let bad = false; for (const [code, dict] of Object.entries(m.catalogs)) { const keys = Object.keys(dict).sort(); const miss = base.filter(k => !keys.includes(k)); const extra = keys.filter(k => !base.includes(k)); const phBad = base.filter(k => keys.includes(k) && ph(m.en[k]) !== ph(dict[k])); console.log({ code, count: keys.length, miss, extra, phBad }); if (miss.length || extra.length || phBad.length) bad = true; } if (bad) process.exit(1); })\""
   },
   "dependencies": {
     "@tauri-apps/api": "^2.2.0",
