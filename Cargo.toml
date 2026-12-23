@@ -27,7 +27,7 @@ fastcdc = "3.2"
 globset = "0.4"
 hmac = "0.12"
 libc = "0.2"
-notify = "8"
+notify = "9"
 quick-xml = "0.41"
 rand = "0.8"
 rusqlite = { version = "0.32", features = ["bundled"] }
