@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   chaos-and-golden:
     name: Golden vectors + 50-pt Chaos (${{ matrix.name }})

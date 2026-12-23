@@ -341,7 +341,7 @@ fn curated_recipes_detect_and_apply_macos_and_windows() {
         }
     }
     let obs_det = detected_mac.iter().find(|d| d.recipe_id == "obsidian").unwrap();
-    assert_eq!(obs_det.detected_paths[0], obs_vault.to_string_lossy());
+    assert_eq!(std::path::PathBuf::from(&obs_det.detected_paths[0]), obs_vault);
     assert_eq!(obs_det.heartbeat_glob.as_deref(), Some(".obsidian/ssv-heartbeat.json"));
 
     let fake_win_home = tmp.path().join("win_home");
