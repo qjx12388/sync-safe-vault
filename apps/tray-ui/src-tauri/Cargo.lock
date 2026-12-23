@@ -3276,7 +3276,7 @@ dependencies = [
 
 [[package]]
 name = "sync-safe-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -3304,7 +3304,7 @@ dependencies = [
 
 [[package]]
 name = "sync-safe-vault-tray"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",

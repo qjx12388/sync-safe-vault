@@ -13,10 +13,11 @@ jobs:
     name: macOS ${{ matrix.arch }} (.dmg)
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         include:
           - arch: arm64
-            os: macos-14
+            os: macos-latest
             target: aarch64-apple-darwin
           - arch: x86_64
             os: macos-15-intel
@@ -52,7 +53,7 @@ jobs:
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then VERSION="0.5.0"; fi
+          if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then VERSION="1.1.0"; fi
           OUT_DMG="dist-release/SyncSafeVault-${VERSION}-${{ matrix.arch }}.dmg"
           mkdir -p dist-release
           ./scripts/build-macos-dmg.sh \
@@ -110,14 +111,23 @@ jobs:
         shell: pwsh
         run: |
           cargo build --release --workspace --target ${{ matrix.target }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --release --manifest-path apps/tray-ui/src-tauri/Cargo.toml --target ${{ matrix.target }}
-          New-Item -ItemType Directory -Force dist-release | Out-Null
-          $ver = if ($env:GITHUB_REF_NAME -match '^v(.+)$') { $matches[1] } else { "0.5.0" }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force dist-release, stage-win | Out-Null
+          $ver = if ($env:GITHUB_REF_NAME -match '^v(.+)$') { $matches[1] } else { "1.1.0" }
           Compress-Archive -Force `
             -Path "target/${{ matrix.target }}/release/ssv.exe", "target/${{ matrix.target }}/release/ssvd.exe" `
             -DestinationPath "dist-release/ssv-${ver}-${{ matrix.arch }}.zip"
           Copy-Item "apps/tray-ui/src-tauri/target/${{ matrix.target }}/release/sync-safe-vault-tray.exe" `
             "dist-release/SyncSafeVault-${ver}-${{ matrix.arch }}.exe"
+          Copy-Item "apps/tray-ui/src-tauri/target/${{ matrix.target }}/release/sync-safe-vault-tray.exe" `
+            "stage-win/SyncSafeVault.exe"
+          Copy-Item "target/${{ matrix.target }}/release/ssv.exe" "stage-win/ssv.exe"
+          Copy-Item "target/${{ matrix.target }}/release/ssvd.exe" "stage-win/ssvd.exe"
+          Copy-Item "README.md" "stage-win/README.md"
+          Compress-Archive -Force -Path "stage-win/*" `
+            -DestinationPath "dist-release/SyncSafeVault-${ver}-windows-x64.zip"
 
       - name: Optional WiX MSI bundle & Authenticode signing
         shell: pwsh
@@ -128,7 +138,9 @@ jobs:
           if (Test-Path "apps/tray-ui/node_modules/.bin/tauri.cmd") {
             Push-Location apps/tray-ui
             npx tauri build --bundles msi --target ${{ matrix.target }}
+            $tauriExit = $LASTEXITCODE
             Pop-Location
+            if ($tauriExit -ne 0) { exit $tauriExit }
             Get-ChildItem "apps/tray-ui/src-tauri/target/${{ matrix.target }}/release/bundle/msi/*.msi" -ErrorAction SilentlyContinue |
               Copy-Item -Destination dist-release/
           }
@@ -174,13 +186,21 @@ jobs:
       - name: Build default & s3-replica release binaries
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then VERSION="0.5.0"; fi
+          if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then VERSION="1.1.0"; fi
           cargo build --release --workspace
           cargo build --release --manifest-path apps/tray-ui/src-tauri/Cargo.toml
-          mkdir -p dist-release
+          mkdir -p dist-release stage-linux
           tar -czf "dist-release/ssv-${VERSION}-linux-x86_64.tar.gz" \
             -C target/release ssv ssvd \
             -C ../../packaging/linux ssvd.service sync-safe-vault.desktop
+          cp apps/tray-ui/src-tauri/target/release/sync-safe-vault-tray stage-linux/SyncSafeVault
+          cp target/release/ssv stage-linux/ssv
+          cp target/release/ssvd stage-linux/ssvd
+          cp packaging/linux/ssvd.service stage-linux/ssvd.service
+          cp packaging/linux/sync-safe-vault.desktop stage-linux/sync-safe-vault.desktop
+          cp README.md stage-linux/README.md
+          chmod +x stage-linux/SyncSafeVault stage-linux/ssv stage-linux/ssvd
+          tar -czf "dist-release/SyncSafeVault-${VERSION}-linux-x86_64.tar.gz" -C stage-linux .
           cargo build --release -p ssv -p ssvd --features s3-replica
           tar -czf "dist-release/ssv-${VERSION}-linux-x86_64-cloud-replica.tar.gz" \
             -C target/release ssv ssvd \

@@ -754,17 +754,23 @@ fn pick_folder() -> Result<Option<String>, String> {
 }
 
 fn bundled_cli_bin(name: &str) -> Result<std::path::PathBuf, String> {
+    let bin_name = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    };
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let sibling = dir.join(name);
+            let sibling = dir.join(&bin_name);
             if sibling.is_file() {
                 return Ok(sibling);
             }
         }
     }
-    Err(format!("bundled `{name}` binary not found next to app"))
+    Err(format!("bundled `{bin_name}` binary not found next to app"))
 }
 
+#[cfg(unix)]
 fn preferred_bin_dir() -> std::path::PathBuf {
     let usr_local = std::path::Path::new("/usr/local/bin");
     if usr_local.is_dir() {
@@ -780,15 +786,31 @@ fn preferred_bin_dir() -> std::path::PathBuf {
     home.join(".local").join("bin")
 }
 
+#[cfg(windows)]
+fn preferred_bin_dir() -> std::path::PathBuf {
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from) {
+        return local.join("SyncSafeVault").join("bin");
+    }
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    home.join(".local").join("bin")
+}
+
 #[tauri::command]
 fn get_cli_install_status() -> Result<CliInstallStatus, String> {
-    let src = bundled_cli_bin("ssv").unwrap_or_else(|_| std::path::PathBuf::from("ssv"));
+    let ssv_name = if cfg!(windows) { "ssv.exe" } else { "ssv" };
+    let src = bundled_cli_bin("ssv").unwrap_or_else(|_| std::path::PathBuf::from(ssv_name));
+    #[cfg(unix)]
     let target = if std::path::Path::new("/usr/local/bin/ssv").exists() {
         std::path::PathBuf::from("/usr/local/bin/ssv")
     } else {
         preferred_bin_dir().join("ssv")
     };
-    let path_env = std::env::var("PATH").unwrap_or_default();
+    #[cfg(windows)]
+    let target = preferred_bin_dir().join(ssv_name);
+    let path_env = std::env::var_os("PATH").unwrap_or_default();
     let in_path = target
         .parent()
         .map(|d| std::env::split_paths(&path_env).any(|p| p == d))
@@ -806,8 +828,13 @@ fn install_cli_symlink() -> Result<CliInstallStatus, String> {
     let bin_dir = preferred_bin_dir();
     std::fs::create_dir_all(&bin_dir).map_err(|e| e.to_string())?;
     for name in ["ssv", "ssvd"] {
+        let bin_name = if cfg!(windows) {
+            format!("{name}.exe")
+        } else {
+            name.to_string()
+        };
         let src = bundled_cli_bin(name)?;
-        let dst = bin_dir.join(name);
+        let dst = bin_dir.join(&bin_name);
         if dst.exists() || dst.symlink_metadata().is_ok() {
             std::fs::remove_file(&dst).map_err(|e| e.to_string())?;
         }
