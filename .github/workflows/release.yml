@@ -49,8 +49,8 @@ jobs:
           file "target/${{ matrix.target }}/release/ssvd" | grep -q "${{ matrix.arch }}"
           TAURI_BIN="apps/tray-ui/src-tauri/target/${{ matrix.target }}/release/sync-safe-vault-tray"
           file "$TAURI_BIN" | grep -q "${{ matrix.arch }}"
-          if strings "$TAURI_BIN" | grep -q "http://localhost:5173"; then
-            echo "ERROR: $TAURI_BIN was built in dev mode (missing tauri/custom-protocol)!" >&2
+          if ! grep -a -q "/assets/index-" "$TAURI_BIN"; then
+            echo "ERROR: $TAURI_BIN is missing embedded frontend assets (tauri/custom-protocol)!" >&2
             exit 1
           fi
 
@@ -124,8 +124,8 @@ jobs:
           cargo build --release --manifest-path apps/tray-ui/src-tauri/Cargo.toml --target ${{ matrix.target }}
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $winTray = "apps/tray-ui/src-tauri/target/${{ matrix.target }}/release/sync-safe-vault-tray.exe"
-          if (Select-String -Path $winTray -SimpleMatch "http://localhost:5173" -Quiet) {
-            throw "SyncSafeVault tray binary built in dev mode (missing tauri/custom-protocol)!"
+          if (-not [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($winTray)).Contains("/assets/index-")) {
+            throw "SyncSafeVault tray binary is missing embedded frontend assets (tauri/custom-protocol)!"
           }
           New-Item -ItemType Directory -Force dist-release, stage-win | Out-Null
           $ver = if ($env:GITHUB_REF_NAME -match '^v(.+)$') { $matches[1] } else { "1.1.0" }
@@ -202,8 +202,8 @@ jobs:
           if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then VERSION="1.1.0"; fi
           cargo build --release --workspace
           cargo build --release --manifest-path apps/tray-ui/src-tauri/Cargo.toml
-          if strings apps/tray-ui/src-tauri/target/release/sync-safe-vault-tray | grep -q "http://localhost:5173"; then
-            echo "ERROR: Linux tray binary built in dev mode (missing tauri/custom-protocol)!" >&2
+          if ! grep -a -q "/assets/index-" apps/tray-ui/src-tauri/target/release/sync-safe-vault-tray; then
+            echo "ERROR: Linux tray binary is missing embedded frontend assets (tauri/custom-protocol)!" >&2
             exit 1
           fi
           mkdir -p dist-release stage-linux

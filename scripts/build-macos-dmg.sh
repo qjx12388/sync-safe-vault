@@ -79,8 +79,8 @@ for bin in "$TAURI_OUT/sync-safe-vault-tray" "$WS_OUT/ssvd" "$WS_OUT/ssv"; do
     exit 1
   fi
 done
-if strings "$TAURI_OUT/sync-safe-vault-tray" | grep -q "http://localhost:5173"; then
-  echo "ERROR: sync-safe-vault-tray was built in dev mode (missing tauri/custom-protocol)!" >&2
+if ! grep -a -q "/assets/index-" "$TAURI_OUT/sync-safe-vault-tray"; then
+  echo "ERROR: sync-safe-vault-tray is missing embedded frontend assets (tauri/custom-protocol)!" >&2
   exit 1
 fi
 
