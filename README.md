@@ -1,88 +1,102 @@
 # `sync-safe-vault` (v1.0.0)
 
+> **Languages:** **English** · [简体中文](./README.zh-CN.md) · [日本語](./README.ja.md) · [한국어](./README.ko.md) · [Español](./README.es.md)
+
 Local-first, zero-subscription desktop daemon (`ssvd`), CLI (`ssv`), Rust core (`sync-safe-core`), embeddable C-ABI SDK (`sync-safe-ffi`), Obsidian companion plugin (`obsidian-sync-safe` v1.0.0), and Tauri v2 menu-bar/tray app (`SyncSafeVault`) protecting Obsidian vaults, WPS/Office drafts, CapCut/剪映 desktop projects, scanned PDFs, and cloud-synced workspaces from silent disconnects, mid-edit crashes, and destructive bulk deletions.
 
 **Zero cloud accounts · Zero credentials · Zero outbound HTTP/TLS dependencies in default `sync-safe-core`, `ssvd`, and `ssv`.**
 
-## What's New in v1.0.0 (Shared Durability Core + Track A Consumer Pro GA)
+## Purpose
 
-- **M1.1 Formal On-Disk Format Freeze & Golden Vectors ([`FORMAT_SPEC.md`](FORMAT_SPEC.md)):**
-  - Froze `SSVC` v1, FastCDC v2020 (`64 KiB` / `256 KiB` / `1 MiB`, `max_single_file_bytes = 0`), `SSVE` v1 (exact legacy KDF/AAD literals + `KDF_ROUNDS = 20_000`), `SSV1` Ed25519 offline licenses (epoch `2`), and `manifest.sqlite` additive-only `v1.x` contract (`schema_version = 2`).
-  - Read-only schema probe refuses `schema_version >= 200` non-destructively (`SsvError::UnsupportedSchemaVersion`); atomic `0600` pre-migration backup (`manifest.sqlite.bak-v<v>`) written before transactional additive migration.
-  - Committed binary golden vectors under `crates/sync-safe-core/tests/fixtures/golden_v1/` verified by `golden_vectors.rs` and `scripts/verify_ssve_standalone.py`.
-- **M1.2 Automated 50-Point `SIGKILL` / `TerminateProcess` Chaos Harness:**
-  - Opt-in `chaos-test` feature (NOT in `default`; CI enforces `0` `SSV_CHAOS_POINT` symbols in default release binaries).
-  - 50 named fault points across `chunk_store.rs` (`15`), `snapshot.rs::create_snapshot` (`10`), `snapshot.rs::run_gc` (`10`), `restore.rs::execute_restore_job` (`10`), and `replica.rs::push_replica` (`5`).
-  - Multi-OS matrix in `.github/workflows/chaos-ci.yml`.
-- **M1.3 Standalone CLI Disaster Recovery ([`docs/DISASTER_RECOVERY.md`](docs/DISASTER_RECOVERY.md)):**
-  - `ssv recover-standalone` recovers directly from `SSVE` v1 replicas (local/NAS/USB, or S3/R2/WebDAV with `--features s3-replica`) with zero prior `manifest.sqlite`, zero daemon, zero GUI, and zero license key.
-  - Independent Python reference verifier `scripts/verify_ssve_standalone.py`.
-- **M1.4 Track A — Consumer Pro GA UX & Obsidian Companion `v1.0.0`:**
-  - Saved restore presets (`restore_presets` table, CLI, `ssvd` IPC, Tauri, and `BulkRestoreWindow` UI).
-  - Replica scrub reminders (`last_verified_at`, overdue badge, Verify Replica button) and per-root storage visualizer bar (`TrayPopover`).
-  - Offline turnkey BYO cloud setup wizard (Cloudflare R2, Backblaze B2, AWS S3, Nextcloud/Synology WebDAV) generating exact CLI commands with zero network in default build.
-  - Obsidian plugin `v1.0.0` deep-link `sync-safe-vault://conflicts/<conflict_id>` wired directly into `ConflictDrawer.tsx` 3-way merge view.
-  - Added [`SECURITY.md`](SECURITY.md), [`SUPPORT.md`](SUPPORT.md), and [`CHANGELOG.md`](CHANGELOG.md).
+Cloud-sync clients (iCloud, OneDrive, Dropbox) frequently fail silently, overwrite notes during offline edits, drop large files, or leave users digging through Trash manually after bulk deletions. **`sync-safe-vault`** adds a decade-durable local safety net—streaming FastCDC + BLAKE3 + zstd snapshots (`SSVC` v1), conflict quarantine with 3-way merge, cursor-paged bulk Trash restoration, and optional encrypted BYO replicas (`SSVE` v1)—that always lets you read and restore offline forever, even without a GUI or vendor server.
 
-## What's New in v0.5.0
+## Use Cases
 
-- **Opt-In Feature `s3-replica` (`default = []`) — BYO Encrypted Cloud Replica:**
-  - Compiles strictly behind `--features s3-replica` using lean `ureq` + `rustls` (pure-Rust TLS, **NO OpenSSL**, **NO `aws-sdk-s3`**), `hmac`, `sha2`, `quick-xml`, and `url`.
-  - Default `sync-safe-core`, `ssvd`, and `ssv` remain **100% zero HTTP/TLS dependencies** (enforced by CI `cargo tree` gate on both default and `--no-default-features`, plus `zero_outbound_network_code_invariant()`).
-  - Supports **AWS S3 / MinIO / B2 S3 / Wasabi** (real SigV4 signing), **Cloudflare R2** (`auto` region), and **WebDAV** (RFC 4918 `MKCOL`/`HEAD`/`PUT`/`GET`/`PROPFIND`/`DELETE`).
-  - Fixes the former `100_000` snapshot cap with keyset-paginated manifest export (`list_snapshots_all_paginated`) and streams objects `> 5 MiB` via resumable `5 MiB` S3 multipart uploads checkpointed in SQLite `replica_multipart_uploads` (zero 4 MiB ceiling!).
-  - Opaque `derive_remote_chunk_id()` object keys + `SSVE` v1 `XChaCha20-Poly1305` encryption with chunk-hash AAD; zero plaintext filenames or contents leave the device.
-  - Credentials stored solely via OS Keyring / `0600` fallback file (`replica.creds`), **never** in `manifest.sqlite`, `config.toml`, logs, or diagnostics.
-- **Linux FreeDesktop Trash, `systemd --user` & Obsidian Community Plugin `v0.5.0`:**
-  - Cross-platform FreeDesktop Trash parser (`~/.local/share/Trash/info/*.trashinfo` + `files/*`, RFC 3986 UTF-8 `Path=` decoding, ISO-8601 `DeletionDate=`, `payload_missing` detection).
-  - `packaging/linux/ssvd.service` (`Restart=on-failure`, `MemoryMax=128M`, `Nice=10`, `IOSchedulingClass=idle`) and `packaging/linux/sync-safe-vault.desktop` (`x-scheme-handler/sync-safe-vault`).
-  - Dual-feature CI/release matrix (`.github/workflows/{ci,release}.yml`) including Linux package artifacts.
-  - `plugins/obsidian-sync-safe/` `v0.5.0`: `versions.json`, `LICENSE`, bilingual `README.md`, `isDesktopOnly: true`, and status-bar click deep link (`sync-safe-vault://conflicts`).
-- **Offline Ed25519 Key Rotation (`epoch 2`), `$29` Storefront Template & Tray UI:**
-  - Rotated `EMBEDDED_PUBLIC_KEY_BYTES` away from the retired RFC 8032 test vector #1 (`epoch 1` tokens are explicitly rejected!). Added optional `key_epoch` and `edition` fields on `LicensePayload`. Reading & restoring snapshots stays permanently free (`read_restore_unlocked = true`).
-  - Zero-bloat bilingual static storefront template (`storefront/index.html`) and conversion-gate record (`docs/v0.5-conversion-gate.md`, **PENDING** live 5,000-install cohort data).
-  - Tray UI Settings modal gains BYO Encrypted Replica status and `$29` Lifetime overview with **100% `en`/`zh-CN` i18n parity**.
+1. **Catch silent cloud disconnects in Obsidian & Office:** Monitor folder heartbeats and cloud-only (dataless) files, pin pre-incident snapshots automatically, and receive local alerts before data diverges.
+2. **Resolve sync conflicts without losing edits:** Quarantine colliding copies in `.ssv-conflicts/`, deep-link directly from Obsidian (`sync-safe-vault://conflicts/<id>`), inspect unified diffs, and run 3-way Markdown merges.
+3. **Bulk-restore thousands of deleted files:** Cursor-page across macOS Trash, Windows Recycle Bin (`$I*`/`$R*`), Linux FreeDesktop Trash, and snapshot diffs (`15,000+` items, zero `OFFSET`), save reusable restore presets, and verify BLAKE3 integrity on restore.
+4. **Maintain zero-knowledge off-site backups:** Push `XChaCha20-Poly1305` (`SSVE` v1) encrypted replicas to local/NAS/USB drives (default zero-network build) or Cloudflare R2 / Backblaze B2 / AWS S3 / WebDAV (opt-in `--features s3-replica`, resumable `5 MiB` multipart uploads).
+5. **Recover archives decades later with zero vendor dependency:** Use `ssv recover-standalone` or the zero-dependency Python reference verifier ([`scripts/verify_ssve_standalone.py`](scripts/verify_ssve_standalone.py)) with only `replica.key` (or passphrase + `replica.salt`).
 
-## Build & Verify
+## Screenshots
 
+| Tray popover: alerts, storage share, scrub reminder & quick actions | Conflict Quarantine (Obsidian deep-link → 3-way merge view) |
+| :---: | :---: |
+| ![SyncSafeVault tray popover showing storage share, scrub reminder, and watched folders](docs/screenshots/tray-popover.png) | ![SyncSafeVault Conflict Quarantine view showing unified diff and 3-way merge controls](docs/screenshots/conflict-quarantine.png) |
+
+| Bulk Restore window: saved presets, extension/source filters & cursor-paged Trash index |
+| :---: |
+| ![SyncSafeVault Bulk Restore window with 15,000 indexed items, presets, and filters](docs/screenshots/bulk-restore-presets.png) |
+
+## Examples
+
+### 1. Watch a Folder, Snapshot & Save a Restore Preset
 ```bash
-cd projects/sync-safe-vault
+ssv --store /tmp/ssv-demo/store doctor
+WID=$(ssv --store /tmp/ssv-demo/store --json watch add ~/Obsidian/MainVault --profile obsidian | node -e 'console.log(JSON.parse(require("fs").readFileSync(0,"utf8")).id)')
+SID=$(ssv --store /tmp/ssv-demo/store --json snapshot create "$WID" --pin | node -e 'console.log(JSON.parse(require("fs").readFileSync(0,"utf8")).id)')
 
-# 1. Default zero-network build & tests (0 ignored)
-cargo test --workspace
-
-# 2. Enforce zero HTTP/TLS dependencies in default & --no-default-features
-cargo tree -p sync-safe-core -e normal
-cargo tree -p sync-safe-core --no-default-features -e normal
-
-# 3. Opt-in s3-replica tests (in-process mock S3/R2/WebDAV + >6 MiB multipart resume + credential hygiene)
-cargo test --workspace --features s3-replica
-
-# 4. Release binaries (default + opt-in s3-replica)
-cargo build --release --workspace
-cargo build --release -p ssv -p ssvd --features s3-replica
-
-# 5. Obsidian plugin & Tray UI (i18n parity + build + Tauri <= 15 MiB)
-node --check plugins/obsidian-sync-safe/main.js
-cd apps/tray-ui && npm ci && npm run check-i18n && npm run build
-cargo build --release --manifest-path src-tauri/Cargo.toml
+ssv --store /tmp/ssv-demo/store restore --source "snapshot:$SID" --ext md --dry-run --save-preset "quick-md"
+ssv --store /tmp/ssv-demo/store restore presets
 ```
 
-## BYO Encrypted Replica CLI Usage (`--features s3-replica`)
-
+### 2. Encrypted Local / NAS Replica & Air-Gapped Disaster Recovery
 ```bash
-# Local / NAS / USB directory (supported in default zero-network build)
-ssv replica configure --backend local --path /Volumes/NAS/ssv-backup --passphrase "..."
+# Default zero-network build supports local / NAS / USB directories
+ssv --store /tmp/ssv-demo/store replica configure --backend local --path /Volumes/NAS/ssv-backup --passphrase "..."
+ssv --store /tmp/ssv-demo/store replica push
+ssv --store /tmp/ssv-demo/store replica verify
 
-# Cloudflare R2 (auto region, requires s3-replica build; secrets read from env/keyring only)
+# Standalone DR (zero GUI, zero manifest.sqlite, zero daemon, zero license key)
+ssv recover-standalone \
+  --replica /Volumes/NAS/ssv-backup \
+  --key-file /tmp/ssv-demo/store/replica.key \
+  --verify-all \
+  --dest /tmp/ssv-demo/recovered
+
+# Independently verify golden fixtures or a replica using pure Python stdlib
+python3 scripts/verify_ssve_standalone.py --fixtures crates/sync-safe-core/tests/fixtures/golden_v1
+python3 scripts/verify_ssve_standalone.py --replica /Volumes/NAS/ssv-backup --key-file /tmp/ssv-demo/store/replica.key
+```
+
+### 3. BYO Cloud Replica (`--features s3-replica`, Opt-In)
+```bash
 SSV_S3_ACCESS_KEY_ID="..." SSV_S3_SECRET_ACCESS_KEY="..." SSV_REPLICA_PASSPHRASE="..." \
   ssv replica configure --backend r2 --endpoint "https://<account>.r2.cloudflarestorage.com" \
   --bucket my-vault --prefix macbook
 
-# Push, verify & pull
 ssv replica push
 ssv replica verify
 ssv replica pull --restore-to /path/to/recovered
+```
+
+## What's New in v1.0.0 (Shared Durability Core + Track A Consumer Pro GA)
+
+- **M1.1 Formal On-Disk Format Freeze & Golden Vectors ([`FORMAT_SPEC.md`](FORMAT_SPEC.md)):** Froze `SSVC` v1, FastCDC v2020 (`64 KiB` / `256 KiB` / `1 MiB`, `max_single_file_bytes = 0`), `SSVE` v1 (exact legacy KDF/AAD literals + `KDF_ROUNDS = 20_000`), `SSV1` Ed25519 offline licenses (epoch `2`), and `manifest.sqlite` additive-only `v1.x` contract (`schema_version = 2`, non-destructive refusal for `>= 200`, `0600` pre-migration backup).
+- **M1.2 Automated 50-Point `SIGKILL` / `TerminateProcess` Chaos Harness:** Opt-in `chaos-test` feature (NOT in `default`; release builds have `0` `SSV_CHAOS_POINT` symbols). Covers `chunk_store` (`15`), `create_snapshot` (`10`), `run_gc` (`10`), `execute_restore_job` (`10`), and `push_replica` (`5`).
+- **M1.3 Standalone CLI Disaster Recovery ([`docs/DISASTER_RECOVERY.md`](docs/DISASTER_RECOVERY.md)):** `ssv recover-standalone` + zero-dependency Python verifier `scripts/verify_ssve_standalone.py`.
+- **M1.4 Track A — Consumer Pro GA UX & Obsidian Companion `v1.0.0`:** Saved restore presets, replica scrub reminders, per-root storage visualizer, offline BYO cloud setup wizard, Obsidian deep-link `sync-safe-vault://conflicts/<conflict_id>` wired into `ConflictDrawer.tsx`, plus [`SECURITY.md`](SECURITY.md), [`SUPPORT.md`](SUPPORT.md), and [`CHANGELOG.md`](CHANGELOG.md).
+
+## Build & Verify
+
+```bash
+# 1. Default zero-network build & tests + zero HTTP/TLS crate check
+cargo test --workspace
+cargo tree -p sync-safe-core -e normal
+
+# 2. Opt-in s3-replica tests & 50-point SIGKILL chaos matrix
+cargo test --workspace --features s3-replica
+cargo test -p sync-safe-core --features chaos-test --test chaos_50pt
+
+# 3. Release binaries (verify 0 chaos symbols in default release)
+cargo build --release --workspace
+cargo build --release -p ssv -p ssvd --features s3-replica
+strings target/release/ssv target/release/ssvd | grep -c SSV_CHAOS_POINT || true
+
+# 4. Obsidian plugin, Tray UI (i18n parity + build <= 15 MiB) & macOS DMG
+node --check plugins/obsidian-sync-safe/main.js
+cd apps/tray-ui && npm ci && npm run check-i18n && npm run build
+cargo build --release --manifest-path src-tauri/Cargo.toml
 ```
 
 ## Linux `systemd --user` Setup
@@ -96,16 +110,11 @@ systemctl --user daemon-reload && systemctl --user enable --now ssvd.service
 
 ## Workspace Structure
 
-- `crates/sync-safe-core/` — FastCDC + BLAKE3 + zstd streaming store (`SSVC` v1), SQLite WAL manifest + `replica_multipart_uploads`, cross-platform IPC transport, Trash/Recycle Bin/FreeDesktop Trash adapters, conflict quarantine + 3-way merge, `SSVE` v1 replica, opt-in `replica_remote/` (`#[cfg(feature = "s3-replica")]`), offline Ed25519 license (`epoch 2`), `doctor`, diagnostics.
+- `crates/sync-safe-core/` — `SSVC` v1 store, SQLite WAL manifest, IPC transport, Trash adapters, conflict quarantine + 3-way merge, `SSVE` v1 replica, opt-in `replica_remote/`, Ed25519 license (`epoch 2`), `doctor`, diagnostics.
 - `crates/sync-safe-ffi/` — Embeddable C-ABI autosave SDK (`include/sync_safe_vault.h`).
-- `crates/ssvd/` & `crates/ssv/` — Background daemon and CLI (both default zero-network and `--features s3-replica`).
-- `plugins/obsidian-sync-safe/` — Zero-dependency Obsidian companion plugin (`v0.5.0`).
+- `crates/ssvd/` & `crates/ssv/` — Background daemon and CLI (default zero-network & `--features s3-replica`).
+- `plugins/obsidian-sync-safe/` — Zero-dependency Obsidian companion plugin (`v1.0.0`).
 - `apps/tray-ui/` — Tauri v2 + Preact/TypeScript/Vite tray UI (`en` + `zh-CN`).
-- `packaging/` — Homebrew Cask, WinGet manifests, and Linux `systemd --user` / `.desktop` files.
-- `storefront/index.html` — Static zero-tracking `$29` lifetime checkout template.
-- `docs/v0.5-conversion-gate.md` — 5,000-install conversion gate spec (pending live cohort data).
+- `packaging/` · `storefront/index.html` · `docs/v0.5-conversion-gate.md`
 
-> **Post-Push Release Items (Pending External Resources):**
-> - Real air-gapped Ed25519 production private key + Merchant-of-Record checkout (Stripe / Lemon Squeezy / Paddle) must be provisioned before accepting live `$29` orders (only the rotated epoch-2 public key is committed).
-> - Obsidian Community Plugin PR submission to `obsidianmd/obsidian-releases` and live 5,000-install conversion gate tracking run post-release.
-> - Apple Developer ID notarization, Windows Authenticode signing, and full 24h 50k-file macOS/Windows/Linux soak run on dedicated CI/release runners.
+> **Post-Release Items (Pending External Resources):** Air-gapped production Ed25519 private key + Merchant-of-Record checkout, Obsidian Community Plugin PR submission, Apple Developer ID notarization / Windows Authenticode signing, and dedicated 24h 50k-file multi-OS soak runners.
