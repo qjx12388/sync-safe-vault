@@ -1,8 +1,13 @@
 use std::fs;
+#[cfg(unix)]
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
-use sync_safe_core::config::{SsvConfig, StorePaths, MAX_DIRECT_IPC_SOCK_BYTES};
+use sync_safe_core::config::{SsvConfig, StorePaths};
+#[cfg(unix)]
+use sync_safe_core::config::MAX_DIRECT_IPC_SOCK_BYTES;
 use sync_safe_core::conflict::{
     merge_three_way, preview_merge_conflict, quarantine_conflict, resolve_conflict,
 };
@@ -17,6 +22,7 @@ use sync_safe_core::replica::{
 use sync_safe_core::snapshot::create_snapshot;
 use sync_safe_core::ChunkStore;
 
+#[cfg(unix)]
 #[test]
 fn deep_store_path_exceeding_sun_len_binds_and_discovers_socket() {
     let tmp = tempfile::tempdir().unwrap();
