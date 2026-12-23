@@ -1,10 +1,12 @@
-# `sync-safe-vault` (v1.0.0)
+# `sync-safe-vault` (v1.1.0)
 
 > **Languages:** **English** · [简体中文](./README.zh-CN.md) · [日本語](./README.ja.md) · [한국어](./README.ko.md) · [Español](./README.es.md)
 
-Local-first, zero-subscription desktop daemon (`ssvd`), CLI (`ssv`), Rust core (`sync-safe-core`), embeddable C-ABI SDK (`sync-safe-ffi`), Obsidian companion plugin (`obsidian-sync-safe` v1.0.0), and Tauri v2 menu-bar/tray app (`SyncSafeVault`) protecting Obsidian vaults, WPS/Office drafts, CapCut/剪映 desktop projects, scanned PDFs, and cloud-synced workspaces from silent disconnects, mid-edit crashes, and destructive bulk deletions.
+Local-first, zero-subscription **desktop app (`SyncSafeVault`, Tauri v2 + Preact/Vite)**, daemon (`ssvd`), CLI (`ssv`), Rust core (`sync-safe-core`), embeddable C-ABI SDK (`sync-safe-ffi`), and Obsidian companion plugin (`obsidian-sync-safe` v1.0.0) protecting Obsidian vaults, WPS/Office drafts, CapCut/剪映 desktop projects, scanned PDFs, and cloud-synced workspaces from silent disconnects, mid-edit crashes, and destructive bulk deletions.
 
-**Zero cloud accounts · Zero credentials · Zero outbound HTTP/TLS dependencies in default `sync-safe-core`, `ssvd`, and `ssv`.**
+- **Auto-discovery & per-folder toggles:** Detects installed local apps across **13 curated recipes** plus custom folders so you can enable/disable monitoring in one click (with one-click **Install `ssv` to PATH** in Settings).
+- **5 UI Languages & 5 Theme Modes:** `English`, `简体中文`, `日本語`, `한국어`, `Español` · `Follow System`, `Warm Stone`, `Archival Slate`, `Manuscript Sepia`, `Evergreen Night`.
+- **Zero cloud accounts · Zero credentials · Zero outbound HTTP/TLS dependencies or network entitlements in default `sync-safe-core`, `ssvd`, `ssv`, and `SyncSafeVault`.**
 
 ## Purpose
 
@@ -12,13 +14,28 @@ Cloud-sync clients (iCloud, OneDrive, Dropbox) frequently fail silently, overwri
 
 ## Use Cases
 
-1. **Catch silent cloud disconnects in Obsidian & Office:** Monitor folder heartbeats and cloud-only (dataless) files, pin pre-incident snapshots automatically, and receive local alerts before data diverges.
-2. **Resolve sync conflicts without losing edits:** Quarantine colliding copies in `.ssv-conflicts/`, deep-link directly from Obsidian (`sync-safe-vault://conflicts/<id>`), inspect unified diffs, and run 3-way Markdown merges.
-3. **Bulk-restore thousands of deleted files:** Cursor-page across macOS Trash, Windows Recycle Bin (`$I*`/`$R*`), Linux FreeDesktop Trash, and snapshot diffs (`15,000+` items, zero `OFFSET`), save reusable restore presets, and verify BLAKE3 integrity on restore.
-4. **Maintain zero-knowledge off-site backups:** Push `XChaCha20-Poly1305` (`SSVE` v1) encrypted replicas to local/NAS/USB drives (default zero-network build) or Cloudflare R2 / Backblaze B2 / AWS S3 / WebDAV (opt-in `--features s3-replica`, resumable `5 MiB` multipart uploads).
-5. **Recover archives decades later with zero vendor dependency:** Use `ssv recover-standalone` or the zero-dependency Python reference verifier ([`scripts/verify_ssve_standalone.py`](scripts/verify_ssve_standalone.py)) with only `replica.key` (or passphrase + `replica.salt`).
+1. **Auto-discover and protect local app folders in seconds:** Scan 13 curated note, office, creative, and cloud-drive recipes, pick exactly which detected vaults or folders to watch, or add custom directories.
+2. **Catch silent cloud disconnects in Obsidian & Office:** Monitor folder heartbeats and cloud-only (dataless) files, pin pre-incident snapshots automatically, and receive local alerts before data diverges.
+3. **Resolve sync conflicts without losing edits:** Quarantine colliding copies in `.ssv-conflicts/`, deep-link directly from Obsidian (`sync-safe-vault://conflicts/<id>`), inspect unified diffs, and run 3-way Markdown merges.
+4. **Bulk-restore thousands of deleted files:** Cursor-page across macOS Trash, Windows Recycle Bin (`$I*`/`$R*`), Linux FreeDesktop Trash, and snapshot diffs (`15,000+` items, zero `OFFSET`), save reusable restore presets, and verify BLAKE3 integrity on restore.
+5. **Maintain zero-knowledge off-site backups:** Push `XChaCha20-Poly1305` (`SSVE` v1) encrypted replicas to local/NAS/USB drives (default zero-network build) or Cloudflare R2 / Backblaze B2 / AWS S3 / WebDAV (opt-in `--features s3-replica`, resumable `5 MiB` multipart uploads).
+6. **Recover archives decades later with zero vendor dependency:** Use `ssv recover-standalone` or the zero-dependency Python reference verifier ([`scripts/verify_ssve_standalone.py`](scripts/verify_ssve_standalone.py)) with only `replica.key` (or passphrase + `replica.salt`).
+
+## Curated App Recipes (13 Auto-Detected + Custom Folders)
+
+| Category | Recipe IDs | Apps / Folders |
+| :--- | :--- | :--- |
+| **Notes** (4) | `obsidian`, `notion-local`, `logseq`, `typora` | Obsidian Vault, Notion Local Exports, Logseq Graph, Typora Markdown |
+| **Office** (2) | `wps-office`, `ms-office` | WPS Office Recovery & Drafts, Microsoft Office AutoRecovery |
+| **Creative** (2) | `capcut-cn`, `blender` | CapCut CN / 剪映专业版, Blender Projects & Autosaves |
+| **Cloud Drives** (4) | `icloud-drive`, `google-drive`, `onedrive`, `dropbox` | iCloud Drive, Google Drive, OneDrive, Dropbox |
+| **Custom** (1) | `scan-folder` | Scanned PDF & Document Landing Folder (plus any user-selected path) |
 
 ## Screenshots
+
+| Desktop App (`SyncSafeVault` v1.1.0): Auto-detected apps & per-folder toggles | Desktop App: Overview & Health, storage visualizer & alerts |
+| :---: | :---: |
+| ![SyncSafeVault desktop Apps & Folders view showing 13 recipes and per-folder toggles](docs/screenshots/desktop-apps.png) | ![SyncSafeVault desktop Overview & Health view showing alerts, storage share, and watched folders](docs/screenshots/desktop-overview.png) |
 
 | Tray popover: alerts, storage share, scrub reminder & quick actions | Conflict Quarantine (Obsidian deep-link → 3-way merge view) |
 | :---: | :---: |
@@ -30,7 +47,14 @@ Cloud-sync clients (iCloud, OneDrive, Dropbox) frequently fail silently, overwri
 
 ## Examples
 
-### 1. Watch a Folder, Snapshot & Save a Restore Preset
+### 1. Auto-Discover & Apply App Recipes (`ssv recipe`)
+```bash
+ssv recipe list
+ssv recipe detect
+ssv recipe apply obsidian
+```
+
+### 2. Watch a Folder, Snapshot & Save a Restore Preset
 ```bash
 ssv --store /tmp/ssv-demo/store doctor
 WID=$(ssv --store /tmp/ssv-demo/store --json watch add ~/Obsidian/MainVault --profile obsidian | node -e 'console.log(JSON.parse(require("fs").readFileSync(0,"utf8")).id)')
@@ -40,7 +64,7 @@ ssv --store /tmp/ssv-demo/store restore --source "snapshot:$SID" --ext md --dry-
 ssv --store /tmp/ssv-demo/store restore presets
 ```
 
-### 2. Encrypted Local / NAS Replica & Air-Gapped Disaster Recovery
+### 3. Encrypted Local / NAS Replica & Air-Gapped Disaster Recovery
 ```bash
 # Default zero-network build supports local / NAS / USB directories
 ssv --store /tmp/ssv-demo/store replica configure --backend local --path /Volumes/NAS/ssv-backup --passphrase "..."
@@ -59,7 +83,7 @@ python3 scripts/verify_ssve_standalone.py --fixtures crates/sync-safe-core/tests
 python3 scripts/verify_ssve_standalone.py --replica /Volumes/NAS/ssv-backup --key-file /tmp/ssv-demo/store/replica.key
 ```
 
-### 3. BYO Cloud Replica (`--features s3-replica`, Opt-In)
+### 4. BYO Cloud Replica (`--features s3-replica`, Opt-In)
 ```bash
 SSV_S3_ACCESS_KEY_ID="..." SSV_S3_SECRET_ACCESS_KEY="..." SSV_REPLICA_PASSPHRASE="..." \
   ssv replica configure --backend r2 --endpoint "https://<account>.r2.cloudflarestorage.com" \
@@ -69,6 +93,23 @@ ssv replica push
 ssv replica verify
 ssv replica pull --restore-to /path/to/recovered
 ```
+
+## Pre-Built Multi-Platform Releases (`v1.1.0`)
+
+Download desktop packages and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/qjx12388/sync-safe-vault/releases) (zero outbound network entitlements/dependencies in default builds):
+
+- **macOS (Apple Silicon):** `SyncSafeVault-1.1.0-arm64.dmg`
+- **macOS (Intel):** `SyncSafeVault-1.1.0-x86_64.dmg`
+- **Windows x64:** `SyncSafeVault-1.1.0-windows-x64.zip`
+- **Linux x64:** `SyncSafeVault-1.1.0-linux-x86_64.tar.gz`
+- **Checksums:** `SHA256SUMS.txt`
+
+## What's New in v1.1.0
+
+- **Desktop App (`SyncSafeVault`, Tauri v2 + Preact/Vite):** Full-window desktop interface retaining CLI mode (`ssv` & `ssvd`) with one-click `Install ssv to PATH` symlink in Settings.
+- **Automatic Local App Discovery:** Scans 13 curated app recipes with category filters, per-folder enable/disable toggles, `Enable All Detected`, and custom folder support.
+- **5 UI Languages & 5 Theme Modes:** `English`, `简体中文`, `日本語`, `한국어`, `Español` · `Follow System`, `Warm Stone`, `Archival Slate`, `Manuscript Sepia`, `Evergreen Night`.
+- **Cross-Platform Packaging:** macOS `arm64`/`x86_64` DMGs, Windows `x64` `.zip`, Linux `x86_64` `.tar.gz`, with Tauri `custom-protocol` and IPC CSP verified.
 
 ## What's New in v1.0.0 (Shared Durability Core + Track A Consumer Pro GA)
 
@@ -93,10 +134,11 @@ cargo build --release --workspace
 cargo build --release -p ssv -p ssvd --features s3-replica
 strings target/release/ssv target/release/ssvd | grep -c SSV_CHAOS_POINT || true
 
-# 4. Obsidian plugin, Tray UI (i18n parity + build <= 15 MiB) & macOS DMG
+# 4. Obsidian plugin, Desktop UI (5-language parity) & macOS DMG
 node --check plugins/obsidian-sync-safe/main.js
 cd apps/tray-ui && npm ci && npm run check-i18n && npm run build
 cargo build --release --manifest-path src-tauri/Cargo.toml
+cd ../.. && ./scripts/build-macos-dmg.sh --version 1.1.0
 ```
 
 ## Linux `systemd --user` Setup
@@ -110,11 +152,11 @@ systemctl --user daemon-reload && systemctl --user enable --now ssvd.service
 
 ## Workspace Structure
 
-- `crates/sync-safe-core/` — `SSVC` v1 store, SQLite WAL manifest, IPC transport, Trash adapters, conflict quarantine + 3-way merge, `SSVE` v1 replica, opt-in `replica_remote/`, Ed25519 license (`epoch 2`), `doctor`, diagnostics.
+- `crates/sync-safe-core/` — `SSVC` v1 store, SQLite WAL manifest, IPC transport, Trash adapters, conflict quarantine + 3-way merge, `SSVE` v1 replica, opt-in `replica_remote/`, Ed25519 license (`epoch 2`), `recipes`, `doctor`, diagnostics.
 - `crates/sync-safe-ffi/` — Embeddable C-ABI autosave SDK (`include/sync_safe_vault.h`).
 - `crates/ssvd/` & `crates/ssv/` — Background daemon and CLI (default zero-network & `--features s3-replica`).
 - `plugins/obsidian-sync-safe/` — Zero-dependency Obsidian companion plugin (`v1.0.0`).
-- `apps/tray-ui/` — Tauri v2 + Preact/TypeScript/Vite tray UI (`en` + `zh-CN`).
+- `apps/tray-ui/` — Tauri v2 + Preact/TypeScript/Vite desktop & tray UI (`en`, `zh-CN`, `ja`, `ko`, `es` · 5 themes).
 - `packaging/` · `storefront/index.html` · `docs/v0.5-conversion-gate.md`
 
 > **Post-Release Items (Pending External Resources):** Air-gapped production Ed25519 private key + Merchant-of-Record checkout, Obsidian Community Plugin PR submission, Apple Developer ID notarization / Windows Authenticode signing, and dedicated 24h 50k-file multi-OS soak runners.
