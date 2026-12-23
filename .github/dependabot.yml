@@ -18,9 +18,14 @@ updates:
       day: "monday"
     open-pull-requests-limit: 2
     groups:
-      dependencies:
-        patterns:
-          - "*"
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
 
   - package-ecosystem: "cargo"
     directory: "/apps/tray-ui/src-tauri"
@@ -29,9 +34,14 @@ updates:
       day: "monday"
     open-pull-requests-limit: 2
     groups:
-      dependencies:
-        patterns:
-          - "*"
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
 
   - package-ecosystem: "npm"
     directory: "/apps/tray-ui"
@@ -40,6 +50,11 @@ updates:
       day: "monday"
     open-pull-requests-limit: 2
     groups:
-      dependencies:
-        patterns:
-          - "*"
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
