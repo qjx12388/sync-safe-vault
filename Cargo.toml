@@ -38,7 +38,7 @@ sha2 = "0.10"
 similar = "2"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net", "signal", "fs"] }
-toml = "0.8"
+toml = "1.2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
 ureq = { version = "2.12", default-features = false, features = ["tls"] }
