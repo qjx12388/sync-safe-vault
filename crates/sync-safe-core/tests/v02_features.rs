@@ -305,7 +305,11 @@ fn three_way_markdown_merge_clean_and_collision_markers() {
 fn curated_recipes_detect_and_apply_macos_and_windows() {
     let recipes = list_recipes();
     let ids: Vec<&str> = recipes.iter().map(|r| r.id.as_str()).collect();
-    assert_eq!(ids, vec!["obsidian", "capcut-cn", "wps-office", "scan-folder"]);
+    let core_v02 = ["obsidian", "capcut-cn", "wps-office", "scan-folder"];
+    assert!(ids.len() >= core_v02.len());
+    for req in &core_v02 {
+        assert!(ids.contains(req), "missing legacy recipe {req}");
+    }
 
     let tmp = tempfile::tempdir().unwrap();
     let fake_mac_home = tmp.path().join("mac_home");
@@ -320,13 +324,15 @@ fn curated_recipes_detect_and_apply_macos_and_windows() {
 
     let detected_mac = detect_recipes_with_home(&fake_mac_home, "macos");
     for d in &detected_mac {
-        assert_eq!(
-            d.detected_paths.len(),
-            1,
-            "expected 1 macOS detected path for {}, got {:?}",
-            d.recipe_id,
-            d.detected_paths
-        );
+        if core_v02.contains(&d.recipe_id.as_str()) {
+            assert_eq!(
+                d.detected_paths.len(),
+                1,
+                "expected 1 macOS detected path for {}, got {:?}",
+                d.recipe_id,
+                d.detected_paths
+            );
+        }
     }
     let obs_det = detected_mac.iter().find(|d| d.recipe_id == "obsidian").unwrap();
     assert_eq!(obs_det.detected_paths[0], obs_vault.to_string_lossy());

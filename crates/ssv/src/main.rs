@@ -9,7 +9,8 @@ use sync_safe_core::conflict::{diff_conflict, preview_merge_conflict, resolve_co
 use sync_safe_core::db::{
     ack_alert, add_watched_root, delete_restore_preset, get_restore_preset, list_alerts,
     list_conflicts, list_restore_presets, list_snapshots, list_watched_roots, open_store_db,
-    remove_watched_root, save_restore_preset, snooze_root, update_root_quota,
+    remove_watched_root, save_restore_preset, set_watched_root_enabled, snooze_root,
+    update_root_quota,
 };
 use sync_safe_core::diagnostics::export_diagnostics_with_context;
 use sync_safe_core::doctor::run_doctor;
@@ -19,7 +20,7 @@ use sync_safe_core::ipc_types::{
     RestorePresetInput, RestorePreviewSpec, TrashCursor, TrashQueryFilter, WatchAddRequest,
 };
 use sync_safe_core::license::{activate_license, load_license_status};
-use sync_safe_core::recipes::{apply_recipe, detect_recipes, list_recipes};
+use sync_safe_core::recipes::{apply_recipe, detect_recipes_with_watched, list_recipes};
 use sync_safe_core::replica::{
     configure_local_replica, get_replica_status, load_replica_config, pull_replica, push_replica,
     recover_standalone, resolve_replica_keys, verify_replica, LocalDirBackend, ReplicaKeys,
@@ -172,6 +173,12 @@ enum WatchCmd {
     List,
     Remove {
         id: String,
+    },
+    Enable {
+        id_or_path: String,
+    },
+    Disable {
+        id_or_path: String,
     },
 }
 
@@ -709,6 +716,34 @@ fn main() -> Result<()> {
                 let ok = remove_watched_root(&conn, &id)?;
                 print_output(cli.json, &serde_json::json!({ "removed": ok }), || {
                     println!("Removed={ok}");
+                })?;
+            }
+            WatchCmd::Enable { id_or_path } => {
+                let updated = if let Some(res) = try_daemon_rpc(
+                    &paths,
+                    "watch.set_enabled",
+                    serde_json::json!({ "id_or_path": id_or_path, "enabled": true }),
+                ) {
+                    serde_json::from_value(res?)?
+                } else {
+                    set_watched_root_enabled(&conn, &id_or_path, true)?
+                };
+                print_output(cli.json, &updated, || {
+                    println!("Enabled {} ({})", updated.id, updated.path);
+                })?;
+            }
+            WatchCmd::Disable { id_or_path } => {
+                let updated = if let Some(res) = try_daemon_rpc(
+                    &paths,
+                    "watch.set_enabled",
+                    serde_json::json!({ "id_or_path": id_or_path, "enabled": false }),
+                ) {
+                    serde_json::from_value(res?)?
+                } else {
+                    set_watched_root_enabled(&conn, &id_or_path, false)?
+                };
+                print_output(cli.json, &updated, || {
+                    println!("Disabled {} ({}) — snapshots preserved", updated.id, updated.path);
                 })?;
             }
         },
@@ -1341,13 +1376,23 @@ fn main() -> Result<()> {
                 })?;
             }
             RecipeCmd::Detect => {
-                let detected = detect_recipes();
+                let watched = list_watched_roots(&conn).unwrap_or_default();
+                let detected = detect_recipes_with_watched(&watched);
                 print_output(cli.json, &detected, || {
                     for d in &detected {
+                        let status = if !d.enabled_root_ids.is_empty() {
+                            "enabled"
+                        } else if d.app_installed {
+                            "installed"
+                        } else {
+                            "missing"
+                        };
                         println!(
-                            "{:<12} found={} {:?}",
+                            "{:<14} {:<10} found={} enabled={} {:?}",
                             d.recipe_id,
+                            status,
                             d.detected_paths.len(),
+                            d.enabled_root_ids.len(),
                             d.detected_paths
                         );
                     }

@@ -7,7 +7,7 @@ use sync_safe_core::conflict::{diff_conflict, preview_merge_conflict, resolve_co
 use sync_safe_core::db::{
     ack_alert, add_watched_root, delete_restore_preset, get_restore_job_status, list_alerts,
     list_conflicts, list_restore_presets, list_snapshots, list_watched_roots, remove_watched_root,
-    save_restore_preset, snooze_root, update_root_quota,
+    save_restore_preset, set_watched_root_enabled, snooze_root, update_root_quota,
 };
 use sync_safe_core::diagnostics::export_diagnostics_with_context;
 use sync_safe_core::doctor::run_doctor;
@@ -20,6 +20,7 @@ use sync_safe_core::ipc_types::{
     TrashQueryFilter, WatchAddRequest,
 };
 use sync_safe_core::license::{activate_license, load_license_status};
+use sync_safe_core::recipes::{apply_recipe, detect_recipes_with_watched, list_recipes};
 use sync_safe_core::replica::{
     get_replica_status, load_replica_config, push_replica, resolve_replica_keys, verify_replica,
     LocalDirBackend,
@@ -192,6 +193,46 @@ fn dispatch_inner(
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| anyhow::anyhow!("missing id"))?;
             Ok(serde_json::to_value(remove_watched_root(&conn, rid)?)?)
+        }
+        "watch.set_enabled" => {
+            let id_or_path = params
+                .get("id_or_path")
+                .or_else(|| params.get("id"))
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| anyhow::anyhow!("missing id_or_path"))?;
+            let enabled = params
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .ok_or_else(|| anyhow::anyhow!("missing enabled boolean"))?;
+            Ok(serde_json::to_value(set_watched_root_enabled(
+                &conn,
+                id_or_path,
+                enabled,
+            )?)?)
+        }
+        "recipe.list" => Ok(serde_json::to_value(list_recipes())?),
+        "recipe.detect" => {
+            let watched = list_watched_roots(&conn)?;
+            Ok(serde_json::to_value(detect_recipes_with_watched(&watched))?)
+        }
+        "recipe.apply" => {
+            let recipe_id = params
+                .get("recipe_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| anyhow::anyhow!("missing recipe_id"))?;
+            let path = params
+                .get("path")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty());
+            let mut cfg = state.cfg.lock().unwrap();
+            let added = apply_recipe(
+                &conn,
+                &mut cfg,
+                &state.paths.config_file,
+                recipe_id,
+                path,
+            )?;
+            Ok(serde_json::to_value(added)?)
         }
         "config.quota" => {
             let rid = params

@@ -107,8 +107,11 @@ fn watcher_loop(state: Arc<DaemonState>, shutdown: Arc<AtomicBool>) {
             last_sync = Instant::now();
             if let Ok(conn) = state.open_db() {
                 let roots = list_watched_roots(&conn).unwrap_or_default();
-                let valid_ids: std::collections::HashSet<String> =
-                    roots.iter().map(|r| r.id.clone()).collect();
+                let valid_ids: std::collections::HashSet<String> = roots
+                    .iter()
+                    .filter(|r| r.enabled)
+                    .map(|r| r.id.clone())
+                    .collect();
                 active.retain(|k, _| valid_ids.contains(k));
                 for root in roots {
                     if !root.enabled || active.contains_key(&root.id) {
@@ -187,6 +190,9 @@ fn probe_loop(state: Arc<DaemonState>, shutdown: Arc<AtomicBool>) {
             );
             if let Ok(conn) = state.open_db() {
                 for root in list_watched_roots(&conn).unwrap_or_default() {
+                    if !root.enabled {
+                        continue;
+                    }
                     let sample = probe_root(&root, &env);
                     let recently_editing = false; // daemon updates this from active watcher events
                     let _ = watchdog.evaluate_disconnect(&conn, &sample, recently_editing, in_grace);

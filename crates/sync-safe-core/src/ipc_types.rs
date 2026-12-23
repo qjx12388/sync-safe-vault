@@ -377,6 +377,8 @@ pub struct StandaloneRecoverReport {
 pub struct AppRecipe {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub category: String,
     pub profile: String,
     pub heartbeat_glob: Option<String>,
     pub ignore_globs: Vec<String>,
@@ -384,6 +386,14 @@ pub struct AppRecipe {
     pub include_large_media: bool,
     pub macos_candidate_paths: Vec<String>,
     pub windows_candidate_paths: Vec<String>,
+    #[serde(default)]
+    pub linux_candidate_paths: Vec<String>,
+    #[serde(default)]
+    pub macos_app_bundles: Vec<String>,
+    #[serde(default)]
+    pub windows_executables: Vec<String>,
+    #[serde(default)]
+    pub linux_binaries: Vec<String>,
     pub description: String,
 }
 
@@ -391,8 +401,24 @@ pub struct AppRecipe {
 pub struct DetectedRecipe {
     pub recipe_id: String,
     pub name: String,
+    #[serde(default)]
+    pub category: String,
     pub profile: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub app_installed: bool,
+    #[serde(default)]
+    pub app_bundle_path: Option<String>,
     pub detected_paths: Vec<String>,
+    #[serde(default)]
+    pub enabled_root_ids: Vec<String>,
+    #[serde(default)]
+    pub enabled_paths: Vec<String>,
+    #[serde(default)]
+    pub disabled_root_ids: Vec<String>,
+    #[serde(default)]
+    pub disabled_paths: Vec<String>,
     pub heartbeat_glob: Option<String>,
     pub ignore_globs: Vec<String>,
 }

@@ -494,6 +494,20 @@ pub fn update_root_quota(conn: &Connection, root_id: &str, quota_bytes: i64) -> 
     Ok(())
 }
 
+/// Pauses or resumes monitoring for a watched root without deleting snapshots, chunks, or alerts.
+pub fn set_watched_root_enabled(
+    conn: &Connection,
+    id_or_path: &str,
+    enabled: bool,
+) -> Result<WatchedRoot> {
+    let root = get_watched_root(conn, id_or_path)?;
+    conn.execute(
+        "UPDATE watched_roots SET enabled = ?1 WHERE id = ?2",
+        params![enabled as i64, root.id],
+    )?;
+    get_watched_root(conn, &root.id)
+}
+
 pub fn update_root_health(
     conn: &Connection,
     root_id: &str,
@@ -910,6 +924,54 @@ pub fn list_restore_presets(conn: &Connection) -> Result<Vec<RestorePreset>> {
         out.push(r?);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod enable_toggle_tests {
+    use super::*;
+    use crate::config::StorePaths;
+    use crate::snapshot::create_snapshot;
+    use crate::ChunkStore;
+
+    #[test]
+    fn disable_and_enable_watched_root_preserves_snapshots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store_dir = tmp.path().join("vault");
+        let root_dir = tmp.path().join("docs");
+        fs::create_dir_all(&root_dir).unwrap();
+        fs::write(root_dir.join("hello.md"), b"hello archival vault").unwrap();
+
+        let paths = StorePaths::from_root(&store_dir);
+        paths.ensure_dirs().unwrap();
+        let conn = open_store_db(&paths).unwrap();
+        let cs = ChunkStore::new(paths.chunks_dir.clone());
+
+        let added = add_watched_root(
+            &conn,
+            &WatchAddRequest {
+                path: root_dir.to_string_lossy().to_string(),
+                profile: "generic".to_string(),
+                heartbeat_glob: None,
+                ignore_globs: None,
+                disconnect_threshold_sec: None,
+                burst_delete_count: None,
+                burst_window_sec: None,
+                quota_bytes: None,
+                max_single_file_bytes: Some(0),
+                include_large_media: None,
+            },
+        )
+        .unwrap();
+        create_snapshot(&conn, &cs, &added.id, "manual", false, &[]).unwrap();
+
+        let disabled = set_watched_root_enabled(&conn, &added.id, false).unwrap();
+        assert!(!disabled.enabled);
+        assert_eq!(list_snapshots(&conn, Some(&added.id), 10).unwrap().len(), 1);
+
+        let reenabled = set_watched_root_enabled(&conn, &added.path, true).unwrap();
+        assert!(reenabled.enabled);
+        assert_eq!(list_snapshots(&conn, Some(&added.id), 10).unwrap().len(), 1);
+    }
 }
 
 pub fn get_restore_preset(conn: &Connection, id_or_name: &str) -> Result<RestorePreset> {
