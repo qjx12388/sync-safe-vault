@@ -17,7 +17,7 @@ jobs:
       matrix:
         include:
           - arch: arm64
-            os: macos-latest
+            os: macos-15-intel
             target: aarch64-apple-darwin
           - arch: x86_64
             os: macos-15-intel
@@ -39,11 +39,20 @@ jobs:
           npm run check-i18n
           npm run build
 
-      - name: Build release binaries (default + opt-in s3-replica)
+      - name: Build release binaries (s3-replica check + default zero-network)
         run: |
-          cargo build --release --workspace --target ${{ matrix.target }}
+          set -euo pipefail
           cargo build --release -p ssv -p ssvd --features s3-replica --target ${{ matrix.target }}
+          cargo build --release --workspace --target ${{ matrix.target }}
           cargo build --release --manifest-path apps/tray-ui/src-tauri/Cargo.toml --target ${{ matrix.target }}
+          file "target/${{ matrix.target }}/release/ssv" | grep -q "${{ matrix.arch }}"
+          file "target/${{ matrix.target }}/release/ssvd" | grep -q "${{ matrix.arch }}"
+          TAURI_BIN="apps/tray-ui/src-tauri/target/${{ matrix.target }}/release/sync-safe-vault-tray"
+          file "$TAURI_BIN" | grep -q "${{ matrix.arch }}"
+          if strings "$TAURI_BIN" | grep -q "http://localhost:5173"; then
+            echo "ERROR: $TAURI_BIN was built in dev mode (missing tauri/custom-protocol)!" >&2
+            exit 1
+          fi
 
       - name: Assemble & sign macOS DMG (optional Developer ID + notarytool)
         env:
@@ -114,6 +123,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --release --manifest-path apps/tray-ui/src-tauri/Cargo.toml --target ${{ matrix.target }}
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $winTray = "apps/tray-ui/src-tauri/target/${{ matrix.target }}/release/sync-safe-vault-tray.exe"
+          if (Select-String -Path $winTray -SimpleMatch "http://localhost:5173" -Quiet) {
+            throw "SyncSafeVault tray binary built in dev mode (missing tauri/custom-protocol)!"
+          }
           New-Item -ItemType Directory -Force dist-release, stage-win | Out-Null
           $ver = if ($env:GITHUB_REF_NAME -match '^v(.+)$') { $matches[1] } else { "1.1.0" }
           Compress-Archive -Force `
@@ -189,6 +202,10 @@ jobs:
           if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then VERSION="1.1.0"; fi
           cargo build --release --workspace
           cargo build --release --manifest-path apps/tray-ui/src-tauri/Cargo.toml
+          if strings apps/tray-ui/src-tauri/target/release/sync-safe-vault-tray | grep -q "http://localhost:5173"; then
+            echo "ERROR: Linux tray binary built in dev mode (missing tauri/custom-protocol)!" >&2
+            exit 1
+          fi
           mkdir -p dist-release stage-linux
           tar -czf "dist-release/ssv-${VERSION}-linux-x86_64.tar.gz" \
             -C target/release ssv ssvd \
