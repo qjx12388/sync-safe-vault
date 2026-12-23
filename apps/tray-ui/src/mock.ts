@@ -29,6 +29,11 @@ const GIB = 1024 * 1024 * 1024;
 const MIB = 1024 * 1024;
 
 let paused = false;
+const enabledMockPaths = new Set<string>([
+  "/Users/demo/Documents/ResearchVault",
+  "/Users/demo/iCloud/DailyNotes",
+  "/Users/demo/Documents/Notion Exports",
+]);
 let locale = "en";
 let onboardingDone = true;
 const storeDir = "/Users/demo/.local/share/sync-safe-vault";
@@ -693,6 +698,263 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     case "set_paused":
       paused = Boolean(args?.paused);
       return true as T;
+    case "recipes_detect": {
+      const recipes = [
+        {
+          recipe_id: "obsidian",
+          name: "Obsidian Vault",
+          category: "notes",
+          profile: "obsidian",
+          description: "Markdown knowledge vaults discovered from obsidian.json and default folders.",
+          app_installed: true,
+          app_bundle_path: "/Applications/Obsidian.app",
+          detected_paths: ["/Users/demo/Documents/ResearchVault", "/Users/demo/iCloud/DailyNotes"],
+          enabled_root_ids: healthList.filter((h) => h.path.includes("MainVault") || h.path.includes("Research")).map((h) => h.root_id),
+          enabled_paths: ["/Users/demo/Documents/ResearchVault"],
+          disabled_root_ids: [],
+          disabled_paths: [],
+          heartbeat_glob: ".obsidian/ssv-heartbeat.json",
+          ignore_globs: [".obsidian/workspace*.json"],
+        },
+        {
+          recipe_id: "notion-local",
+          name: "Notion Local Exports",
+          category: "notes",
+          profile: "generic",
+          description: "Snapshots local Notion Markdown/CSV export archives and workspace cache.",
+          app_installed: true,
+          app_bundle_path: "/Applications/Notion.app",
+          detected_paths: ["/Users/demo/Documents/Notion Exports"],
+          enabled_root_ids: ["mock-notion"],
+          enabled_paths: ["/Users/demo/Documents/Notion Exports"],
+          disabled_root_ids: [],
+          disabled_paths: [],
+          heartbeat_glob: null,
+          ignore_globs: ["**/Cache/**"],
+        },
+        {
+          recipe_id: "wps-office",
+          name: "WPS Office Recovery & Drafts",
+          category: "office",
+          profile: "office",
+          description: "Protects WPS Office local backup & draft folders against mid-edit crashes.",
+          app_installed: true,
+          app_bundle_path: "/Applications/wpsoffice.app",
+          detected_paths: ["/Users/demo/Library/Containers/com.kingsoft.wpsoffice.mac/backup"],
+          enabled_root_ids: [],
+          enabled_paths: [],
+          disabled_root_ids: [],
+          disabled_paths: [],
+          heartbeat_glob: "*.backup",
+          ignore_globs: ["~$*", "*.tmp"],
+        },
+        {
+          recipe_id: "blender",
+          name: "Blender Projects & Autosaves",
+          category: "creative",
+          profile: "creative",
+          description: "Snapshots .blend project files and local Blender configuration/autosaves.",
+          app_installed: true,
+          app_bundle_path: "/Applications/Blender.app",
+          detected_paths: ["/Users/demo/Library/Application Support/Blender"],
+          enabled_root_ids: [],
+          enabled_paths: [],
+          disabled_root_ids: [],
+          disabled_paths: [],
+          heartbeat_glob: null,
+          ignore_globs: ["*.blend1"],
+        },
+        {
+          recipe_id: "google-drive",
+          name: "Google Drive",
+          category: "cloud_drive",
+          profile: "generic",
+          description: "Monitors local CloudStorage/GoogleDrive-* mounts for sync conflicts and deletions.",
+          app_installed: true,
+          app_bundle_path: "/Applications/Google Drive.app",
+          detected_paths: ["/Users/demo/Library/CloudStorage/GoogleDrive-demo@example.com"],
+          enabled_root_ids: [],
+          enabled_paths: [],
+          disabled_root_ids: [],
+          disabled_paths: [],
+          heartbeat_glob: null,
+          ignore_globs: [".tmp.drivedownload/**"],
+        },
+        {
+          recipe_id: "icloud-drive",
+          name: "iCloud Drive",
+          category: "cloud_drive",
+          profile: "generic",
+          description: "Guards synced iCloud Drive documents against eviction glitches and mass deletes.",
+          app_installed: true,
+          app_bundle_path: null,
+          detected_paths: ["/Users/demo/Library/Mobile Documents/com~apple~CloudDocs"],
+          enabled_root_ids: [],
+          enabled_paths: [],
+          disabled_root_ids: [],
+          disabled_paths: [],
+          heartbeat_glob: null,
+          ignore_globs: [".DS_Store", "*.icloud"],
+        },
+        {
+          recipe_id: "capcut-cn",
+          name: "CapCut CN / 剪映专业版",
+          category: "creative",
+          profile: "creative",
+          description: "Protects JianyingPro/CapCut desktop draft_content.json timelines & subtitles.",
+          app_installed: false,
+          app_bundle_path: null,
+          detected_paths: [],
+          enabled_root_ids: [],
+          enabled_paths: [],
+          disabled_root_ids: [],
+          disabled_paths: [],
+          heartbeat_glob: "*/draft_content.json",
+          ignore_globs: ["**/Cache/**"],
+        },
+        {
+          recipe_id: "ms-office",
+          name: "Microsoft Office AutoRecovery",
+          category: "office",
+          profile: "office",
+          description: "Safeguards Word, Excel, and PowerPoint AutoRecovery folders locally.",
+          app_installed: false,
+          app_bundle_path: null,
+          detected_paths: [],
+          enabled_root_ids: [],
+          enabled_paths: [],
+          disabled_root_ids: [],
+          disabled_paths: [],
+          heartbeat_glob: null,
+          ignore_globs: ["~$*"],
+        },
+        {
+          recipe_id: "logseq",
+          name: "Logseq Graph",
+          category: "notes",
+          profile: "obsidian",
+          description: "Protects local-first Logseq journals, pages, and graph assets.",
+          app_installed: false,
+          app_bundle_path: null,
+          detected_paths: [],
+          enabled_root_ids: [],
+          enabled_paths: [],
+          disabled_root_ids: [],
+          disabled_paths: [],
+          heartbeat_glob: null,
+          ignore_globs: ["logseq/bak/**"],
+        },
+        {
+          recipe_id: "typora",
+          name: "Typora Markdown",
+          category: "notes",
+          profile: "generic",
+          description: "Versions Markdown documents and draft folders edited with Typora.",
+          app_installed: false,
+          app_bundle_path: null,
+          detected_paths: [],
+          enabled_root_ids: [],
+          enabled_paths: [],
+          disabled_root_ids: [],
+          disabled_paths: [],
+          heartbeat_glob: null,
+          ignore_globs: ["*.tmp"],
+        },
+        {
+          recipe_id: "onedrive",
+          name: "OneDrive",
+          category: "cloud_drive",
+          profile: "generic",
+          description: "Snapshots local OneDrive synced folders and detects silent sync pauses.",
+          app_installed: false,
+          app_bundle_path: null,
+          detected_paths: [],
+          enabled_root_ids: [],
+          enabled_paths: [],
+          disabled_root_ids: [],
+          disabled_paths: [],
+          heartbeat_glob: null,
+          ignore_globs: ["*.tmp"],
+        },
+        {
+          recipe_id: "dropbox",
+          name: "Dropbox",
+          category: "cloud_drive",
+          profile: "generic",
+          description: "Protects local Dropbox folders from accidental deletes and conflict overwrites.",
+          app_installed: false,
+          app_bundle_path: null,
+          detected_paths: [],
+          enabled_root_ids: [],
+          enabled_paths: [],
+          disabled_root_ids: [],
+          disabled_paths: [],
+          heartbeat_glob: null,
+          ignore_globs: [".dropbox.cache/**"],
+        },
+        {
+          recipe_id: "scan-folder",
+          name: "Scanned PDF & Document Landing Folder",
+          category: "custom",
+          profile: "creative",
+          description: "Snapshots multi-page scanned PDFs and receipts immediately upon landing.",
+          app_installed: false,
+          app_bundle_path: null,
+          detected_paths: [],
+          enabled_root_ids: [],
+          enabled_paths: [],
+          disabled_root_ids: [],
+          disabled_paths: [],
+          heartbeat_glob: null,
+          ignore_globs: ["*.tmp"],
+        },
+      ];
+      return recipes.map((r) => ({
+        ...r,
+        enabled_paths: r.detected_paths.filter((p) => enabledMockPaths.has(p)),
+        enabled_root_ids: r.detected_paths.filter((p) => enabledMockPaths.has(p)).map((p) => `mock-${p}`),
+      })) as T;
+    }
+    case "recipes_apply": {
+      const target = String(args?.path ?? "");
+      if (target) enabledMockPaths.add(target);
+      return {
+        id: `mock-${Date.now()}`,
+        path: target,
+        profile: "generic",
+        heartbeat_glob: null,
+        enabled: true,
+      } as T;
+    }
+    case "watch_set_enabled": {
+      const target = String(args?.idOrPath ?? "");
+      const en = Boolean(args?.enabled);
+      if (en) enabledMockPaths.add(target);
+      else enabledMockPaths.delete(target);
+      return {
+        id: target,
+        path: target,
+        profile: "generic",
+        heartbeat_glob: null,
+        enabled: en,
+      } as T;
+    }
+    case "pick_folder":
+      return "/Users/demo/Documents/CustomProject" as T;
+    case "get_cli_install_status":
+      return {
+        installed: true,
+        target_path: "/Users/demo/.local/bin/ssv",
+        source_path: "/Applications/SyncSafeVault.app/Contents/MacOS/ssv",
+        in_path: true,
+      } as T;
+    case "install_cli_symlink":
+      return {
+        installed: true,
+        target_path: "/Users/demo/.local/bin/ssv",
+        source_path: "/Applications/SyncSafeVault.app/Contents/MacOS/ssv",
+        in_path: true,
+      } as T;
     case "quit_app":
       return undefined as T;
     default:

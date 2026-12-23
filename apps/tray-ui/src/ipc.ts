@@ -286,6 +286,30 @@ export interface DashboardState {
   locale: string;
 }
 
+export interface DetectedRecipe {
+  recipe_id: string;
+  name: string;
+  category: string;
+  profile: string;
+  description: string;
+  app_installed: boolean;
+  app_bundle_path: string | null;
+  detected_paths: string[];
+  enabled_root_ids: string[];
+  enabled_paths: string[];
+  disabled_root_ids: string[];
+  disabled_paths: string[];
+  heartbeat_glob: string | null;
+  ignore_globs: string[];
+}
+
+export interface CliInstallStatus {
+  installed: boolean;
+  target_path: string;
+  source_path: string;
+  in_path: boolean;
+}
+
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
@@ -456,6 +480,30 @@ export const ipc = {
 
   set_paused(args: { paused: boolean }): Promise<boolean> {
     return call<boolean>("set_paused", args);
+  },
+
+  recipes_detect(): Promise<DetectedRecipe[]> {
+    return call<DetectedRecipe[]>("recipes_detect");
+  },
+
+  recipes_apply(args: { recipeId: string; path?: string | null }): Promise<WatchedRoot> {
+    return call<WatchedRoot>("recipes_apply", args);
+  },
+
+  watch_set_enabled(args: { idOrPath: string; enabled: boolean }): Promise<WatchedRoot> {
+    return call<WatchedRoot>("watch_set_enabled", args);
+  },
+
+  pick_folder(): Promise<string | null> {
+    return call<string | null>("pick_folder");
+  },
+
+  get_cli_install_status(): Promise<CliInstallStatus> {
+    return call<CliInstallStatus>("get_cli_install_status");
+  },
+
+  install_cli_symlink(): Promise<CliInstallStatus> {
+    return call<CliInstallStatus>("install_cli_symlink");
   },
 
   quit_app(): Promise<void> {
