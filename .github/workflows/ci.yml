@@ -31,7 +31,7 @@ jobs:
             os: ubuntu-latest
             check_dmg: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
