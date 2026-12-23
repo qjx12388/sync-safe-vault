@@ -8,20 +8,21 @@ use std::sync::{Arc, Mutex};
 use sync_safe_core::config::{now_ns, SsvConfig, StorePaths};
 use sync_safe_core::conflict::{diff_conflict, preview_merge_conflict, resolve_conflict};
 use sync_safe_core::db::{
-    delete_restore_preset, get_restore_job_status, list_restore_presets, open_store_db,
-    save_restore_preset,
+    delete_restore_preset, get_restore_job_status, list_restore_presets, list_watched_roots,
+    open_store_db, save_restore_preset, set_watched_root_enabled,
 };
 use sync_safe_core::doctor::run_doctor;
 use sync_safe_core::health::{get_all_health, SystemProbeEnv};
 use sync_safe_core::ipc_transport::{active_ipc_transport, send_rpc_request};
 use sync_safe_core::ipc_types::{
-    AlertRecord, ConflictDiff, ConflictMergePreview, ConflictRecord, DashboardState, DoctorReport,
-    LicenseStatus, ReplicaStatus, ReplicaVerifyReport, RestoreJobStatus, RestorePreset,
-    RestorePresetInput, RestorePreviewSpec, RestorePreviewSummary, SnapshotRecord,
-    SnapshotSummary, TrashCursor, TrashQueryFilter, TrashQueryResponse, TrashScanResult,
-    WatchAddRequest, WatchHealth, WatchedRoot,
+    AlertRecord, ConflictDiff, ConflictMergePreview, ConflictRecord, DashboardState,
+    DetectedRecipe, DoctorReport, LicenseStatus, ReplicaStatus, ReplicaVerifyReport,
+    RestoreJobStatus, RestorePreset, RestorePresetInput, RestorePreviewSpec,
+    RestorePreviewSummary, SnapshotRecord, SnapshotSummary, TrashCursor, TrashQueryFilter,
+    TrashQueryResponse, TrashScanResult, WatchAddRequest, WatchHealth, WatchedRoot,
 };
 use sync_safe_core::license::{activate_license, load_license_status};
+use sync_safe_core::recipes::{apply_recipe, detect_recipes_with_watched};
 use sync_safe_core::replica::{
     get_replica_status, load_replica_config, resolve_replica_keys, verify_replica, LocalDirBackend,
 };
@@ -624,8 +625,15 @@ fn license_activate(state: State<'_, Arc<AppState>>, key: String) -> Result<Lice
 #[tauri::command]
 fn set_locale(state: State<'_, Arc<AppState>>, locale: String) -> Result<bool, String> {
     let mut cfg = state.cfg.lock().unwrap();
-    cfg.locale = if locale == "zh-CN" {
+    let lower = locale.trim().to_ascii_lowercase();
+    cfg.locale = if lower.starts_with("zh") {
         "zh-CN".to_string()
+    } else if lower.starts_with("ja") {
+        "ja".to_string()
+    } else if lower.starts_with("ko") {
+        "ko".to_string()
+    } else if lower.starts_with("es") {
+        "es".to_string()
     } else {
         "en".to_string()
     };
@@ -654,6 +662,163 @@ fn set_paused(state: State<'_, Arc<AppState>>, paused: bool) -> Result<bool, Str
     Ok(paused)
 }
 
+#[derive(serde::Serialize)]
+struct CliInstallStatus {
+    installed: bool,
+    target_path: String,
+    source_path: String,
+    in_path: bool,
+}
+
+#[tauri::command]
+fn recipes_detect(state: State<'_, Arc<AppState>>) -> Result<Vec<DetectedRecipe>, String> {
+    if let Some(res) = try_daemon_rpc::<Vec<DetectedRecipe>>(
+        &state.paths,
+        "recipe.detect",
+        serde_json::json!({}),
+    ) {
+        return res;
+    }
+    let conn = open_store_db(&state.paths).map_err(|e| e.to_string())?;
+    let watched = list_watched_roots(&conn).unwrap_or_default();
+    Ok(detect_recipes_with_watched(&watched))
+}
+
+#[tauri::command]
+fn recipes_apply(
+    state: State<'_, Arc<AppState>>,
+    recipe_id: String,
+    path: Option<String>,
+) -> Result<WatchedRoot, String> {
+    let clean_path = path.filter(|s| !s.trim().is_empty());
+    if let Some(res) = try_daemon_rpc::<WatchedRoot>(
+        &state.paths,
+        "recipe.apply",
+        serde_json::json!({ "recipe_id": recipe_id, "path": clean_path }),
+    ) {
+        return res;
+    }
+    let conn = open_store_db(&state.paths).map_err(|e| e.to_string())?;
+    let mut cfg = state.cfg.lock().unwrap();
+    apply_recipe(
+        &conn,
+        &mut cfg,
+        &state.paths.config_file,
+        &recipe_id,
+        clean_path.as_deref(),
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn watch_set_enabled(
+    state: State<'_, Arc<AppState>>,
+    id_or_path: String,
+    enabled: bool,
+) -> Result<WatchedRoot, String> {
+    if let Some(res) = try_daemon_rpc::<WatchedRoot>(
+        &state.paths,
+        "watch.set_enabled",
+        serde_json::json!({ "id_or_path": id_or_path, "enabled": enabled }),
+    ) {
+        return res;
+    }
+    let conn = open_store_db(&state.paths).map_err(|e| e.to_string())?;
+    set_watched_root_enabled(&conn, &id_or_path, enabled).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn pick_folder() -> Result<Option<String>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::process::Command::new("osascript")
+            .args([
+                "-e",
+                "POSIX path of (choose folder with prompt \"Select folder to protect with SyncSafeVault\")",
+            ])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Ok(None);
+        }
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if s.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(s))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(None)
+    }
+}
+
+fn bundled_cli_bin(name: &str) -> Result<std::path::PathBuf, String> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join(name);
+            if sibling.is_file() {
+                return Ok(sibling);
+            }
+        }
+    }
+    Err(format!("bundled `{name}` binary not found next to app"))
+}
+
+fn preferred_bin_dir() -> std::path::PathBuf {
+    let usr_local = std::path::Path::new("/usr/local/bin");
+    if usr_local.is_dir() {
+        let test = usr_local.join(".ssv-write-check");
+        if std::fs::write(&test, b"").is_ok() {
+            let _ = std::fs::remove_file(&test);
+            return usr_local.to_path_buf();
+        }
+    }
+    let home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    home.join(".local").join("bin")
+}
+
+#[tauri::command]
+fn get_cli_install_status() -> Result<CliInstallStatus, String> {
+    let src = bundled_cli_bin("ssv").unwrap_or_else(|_| std::path::PathBuf::from("ssv"));
+    let target = if std::path::Path::new("/usr/local/bin/ssv").exists() {
+        std::path::PathBuf::from("/usr/local/bin/ssv")
+    } else {
+        preferred_bin_dir().join("ssv")
+    };
+    let path_env = std::env::var("PATH").unwrap_or_default();
+    let in_path = target
+        .parent()
+        .map(|d| std::env::split_paths(&path_env).any(|p| p == d))
+        .unwrap_or(false);
+    Ok(CliInstallStatus {
+        installed: target.exists(),
+        target_path: target.to_string_lossy().to_string(),
+        source_path: src.to_string_lossy().to_string(),
+        in_path,
+    })
+}
+
+#[tauri::command]
+fn install_cli_symlink() -> Result<CliInstallStatus, String> {
+    let bin_dir = preferred_bin_dir();
+    std::fs::create_dir_all(&bin_dir).map_err(|e| e.to_string())?;
+    for name in ["ssv", "ssvd"] {
+        let src = bundled_cli_bin(name)?;
+        let dst = bin_dir.join(name);
+        if dst.exists() || dst.symlink_metadata().is_ok() {
+            std::fs::remove_file(&dst).map_err(|e| e.to_string())?;
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&src, &dst).map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        std::fs::copy(&src, &dst).map_err(|e| e.to_string())?;
+    }
+    get_cli_install_status()
+}
+
 #[tauri::command]
 fn quit_app(app: AppHandle) {
     app.exit(0);
@@ -677,6 +842,12 @@ fn main() {
 
     tauri::Builder::default()
         .manage(shared_state)
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
         .setup(move |app| {
             let show_item = MenuItem::with_id(app, "show", "Open SyncSafeVault", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
@@ -766,6 +937,12 @@ fn main() {
             set_locale,
             set_onboarding_done,
             set_paused,
+            recipes_detect,
+            recipes_apply,
+            watch_set_enabled,
+            pick_folder,
+            get_cli_install_status,
+            install_cli_symlink,
             quit_app,
         ])
         .run(tauri::generate_context!())
