@@ -3,6 +3,15 @@
 All notable changes to `sync-safe-vault` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.1.0] — 2026-12-23
+
+### Added
+- Upgraded Tauri v2 shell (`apps/tray-ui/`) into the full Archival Swiss Vault desktop application retaining CLI mode (`ssv` / `ssvd`) and tray controls.
+- Expanded local app auto-detection to 13 supported apps/folders with per-watch enable/disable toggles.
+- Added 5-language support (`en`, `zh-CN`, `ja`, `ko`, `es`) with automated i18n parity checks and 5 theme modes.
+- Published multi-platform GitHub Release packages (`macOS arm64/x86_64 .dmg`, `Windows x64 .exe/.zip`, `Linux x86_64`, CLI & opt-in cloud-replica archives) with embedded `/assets/index-` verification.
+- Synced 5-language READMEs with PII-free `v1.1.0` desktop screenshots.
+
 ## [1.0.0] — 2026-12-22
 
 ### Added

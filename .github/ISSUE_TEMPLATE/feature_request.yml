@@ -1,0 +1,23 @@
+name: Feature Request
+description: Suggest a local app recipe, recovery workflow, or UI improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: Which sync-loss or recovery pain point does this address?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+    validations:
+      required: true
+  - type: textarea
+    id: offline
+    attributes:
+      label: Zero-Network & Format Compatibility Notes
+      description: Confirm whether this preserves zero HTTP/TLS in the default build and additive-only FORMAT_SPEC compatibility.

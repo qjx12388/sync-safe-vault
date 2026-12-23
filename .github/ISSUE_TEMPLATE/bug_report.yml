@@ -1,0 +1,57 @@
+name: Bug Report
+description: Report a reproducible bug in SyncSafeVault desktop app, ssv/ssvd CLI, or Obsidian plugin
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please do **not** attach private vault files, passphrases, `.ssvlic` tokens, or S3/R2/WebDAV keys. For security issues, see [`SECURITY.md`](../../SECURITY.md).
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Component / Surface
+      options:
+        - Desktop App (Tauri)
+        - ssv / ssvd CLI & Daemon
+        - Snapshot / Restore / Trash Adapter
+        - Conflict Quarantine / 3-Way Merge
+        - Encrypted Replica (local / s3-replica)
+        - Obsidian Companion Plugin
+        - Packaging / Documentation
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      placeholder: "e.g. v1.1.0 (from ssv --version)"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS, Sync App & Filesystem
+      placeholder: "e.g. macOS 15 arm64, Obsidian + iCloud Drive, APFS"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Run '...'
+        2. Observe '...'
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs Actual Behavior
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Redacted Diagnostics (`ssv doctor`)
+      render: text
