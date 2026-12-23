@@ -86,7 +86,7 @@ jobs:
           DMG_SIZE=$(stat -f%z "$OUT_DMG")
           test "$DMG_SIZE" -le 15728640
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos-${{ matrix.arch }}
           path: dist-release/*.dmg
@@ -168,7 +168,7 @@ jobs:
             }
           }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-${{ matrix.arch }}
           path: dist-release/*
@@ -225,7 +225,7 @@ jobs:
           cp apps/tray-ui/src-tauri/target/release/sync-safe-vault-tray \
             "dist-release/SyncSafeVault-${VERSION}-linux-x86_64"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-x64
           path: dist-release/*
