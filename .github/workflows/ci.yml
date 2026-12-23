@@ -35,7 +35,7 @@ jobs:
             os: ubuntu-latest
             check_dmg: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -84,7 +84,7 @@ jobs:
           cargo build --release -p ssv -p ssvd --features s3-replica
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
 
