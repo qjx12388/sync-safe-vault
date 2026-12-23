@@ -45,7 +45,7 @@ ureq = { version = "2.12", default-features = false, features = ["tls"] }
 url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 walkdir = "2"
-windows-sys = { version = "0.59", features = [
+windows-sys = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_NetworkManagement_IpHelper",
   "Win32_NetworkManagement_Ndis",
