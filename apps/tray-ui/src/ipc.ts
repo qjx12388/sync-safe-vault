@@ -1,5 +1,4 @@
 import { invoke } from "@tauri-apps/api/core";
-import { mockInvoke } from "./mock";
 
 export type HealthState =
   | "healthy"
@@ -310,6 +309,9 @@ export interface CliInstallStatus {
   in_path: boolean;
 }
 
+type MockModule = typeof import("./mock");
+let mockModPromise: Promise<MockModule> | null = null;
+
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
@@ -318,6 +320,10 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
   if (isTauriRuntime()) {
     return invoke<T>(cmd, args);
   }
+  if (!mockModPromise) {
+    mockModPromise = import("./mock");
+  }
+  const { mockInvoke } = await mockModPromise;
   return mockInvoke<T>(cmd, args);
 }
 
