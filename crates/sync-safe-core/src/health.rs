@@ -5,6 +5,7 @@ use crate::ipc_types::{WatchHealth, WatchedRoot};
 use globset::{Glob, GlobSetBuilder};
 use rusqlite::{params, Connection};
 use std::path::Path;
+#[cfg(not(windows))]
 use std::process::Command;
 use walkdir::WalkDir;
 
@@ -225,7 +226,7 @@ pub fn is_dataless_placeholder(path: &Path) -> bool {
     #[cfg(target_os = "macos")]
     {
         use std::os::darwin::fs::MetadataExt;
-        return (meta.st_flags() & MACOS_SF_DATALESS) != 0;
+        (meta.st_flags() & MACOS_SF_DATALESS) != 0
     }
     #[cfg(windows)]
     {
@@ -233,7 +234,7 @@ pub fn is_dataless_placeholder(path: &Path) -> bool {
         const FILE_ATTRIBUTE_OFFLINE: u32 = 0x1000;
         const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
         let attrs = meta.file_attributes();
-        return (attrs & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)) != 0;
+        (attrs & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)) != 0
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
@@ -243,9 +244,24 @@ pub fn is_dataless_placeholder(path: &Path) -> bool {
 }
 
 pub fn latest_heartbeat_mtime_sec(root_path: &Path, heartbeat_glob: Option<&str>) -> (Option<i64>, bool) {
-    let Some(glob_str) = heartbeat_glob.filter(|s| !s.trim().is_empty()) else {
+    let Some(glob_str) = heartbeat_glob.map(str::trim).filter(|s| !s.is_empty()) else {
         return (None, false);
     };
+    if !glob_str.contains(['*', '?', '[', '{'])
+        && (glob_str.contains('/') || glob_str.contains('\\'))
+    {
+        return match std::fs::metadata(root_path.join(glob_str)) {
+            Ok(meta) => {
+                let secs = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs() as i64);
+                (secs, false)
+            }
+            Err(e) => (None, e.kind() == std::io::ErrorKind::PermissionDenied),
+        };
+    }
     let mut builder = GlobSetBuilder::new();
     let Ok(glob) = Glob::new(glob_str) else {
         return (None, false);
@@ -472,4 +488,33 @@ pub fn get_all_health(conn: &Connection, env: &dyn HealthProbeEnv) -> Result<Vec
     }
     let _ = now_ns();
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn literal_heartbeat_path_fast_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let (none_hb, perm_denied) =
+            latest_heartbeat_mtime_sec(root, Some(".obsidian/ssv-heartbeat.json"));
+        assert_eq!(none_hb, None);
+        assert!(!perm_denied);
+
+        let hb_file = root.join(".obsidian/ssv-heartbeat.json");
+        std::fs::create_dir_all(hb_file.parent().unwrap()).unwrap();
+        std::fs::write(&hb_file, br#"{"ok":true}"#).unwrap();
+        let (some_hb, perm_denied2) =
+            latest_heartbeat_mtime_sec(root, Some(".obsidian/ssv-heartbeat.json"));
+        assert!(some_hb.is_some());
+        assert!(!perm_denied2);
+
+        // Wildcard glob continues to work via WalkDir + GlobSet.
+        let (glob_hb, perm_denied3) =
+            latest_heartbeat_mtime_sec(root, Some(".obsidian/*.json"));
+        assert_eq!(glob_hb, some_hb);
+        assert!(!perm_denied3);
+    }
 }

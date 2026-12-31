@@ -24,6 +24,8 @@ pub struct SnapshotOutcome {
     pub new_chunks_written: usize,
 }
 
+type SnapshotFileRecord = (String, i64, i64, [u8; 32], Vec<[u8; 32]>);
+
 #[derive(Debug, Clone)]
 struct PrevEntry {
     size_bytes: i64,
@@ -70,14 +72,39 @@ pub fn create_snapshot(
     let prev_map = load_latest_entries_map(conn, &root.id)?;
     chaos_point!("snap_02");
 
-    let mut files_to_record: Vec<(String, i64, i64, [u8; 32], Vec<[u8; 32]>)> = Vec::new();
+    let mut files_to_record: Vec<SnapshotFileRecord> = Vec::new();
     let mut seen_paths: HashSet<String> = HashSet::new();
+    let mut chunk_exists_cache: HashMap<[u8; 32], bool> = HashMap::new();
     let mut oversize_skipped = Vec::new();
     let mut truncated_paths = Vec::new();
     let mut new_chunks_written = 0usize;
     let mut total_bytes: i64 = 0;
 
-    for entry in WalkDir::new(&canonical_root).follow_links(false) {
+    let walker = WalkDir::new(&canonical_root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| {
+            if e.depth() == 0 {
+                return true;
+            }
+            if e.file_type().is_symlink() {
+                return false;
+            }
+            if e.file_type().is_dir() {
+                if let Ok(r) = e.path().strip_prefix(&canonical_root) {
+                    let rel = r.to_string_lossy().replace('\\', "/");
+                    if !rel.is_empty()
+                        && (is_ignored(&matcher, &rel)
+                            || is_ignored(&matcher, &format!("{rel}/")))
+                    {
+                        return false;
+                    }
+                }
+            }
+            true
+        });
+
+    for entry in walker {
         let entry = match entry {
             Ok(e) => e,
             Err(e) => {
@@ -133,10 +160,11 @@ pub fn create_snapshot(
                 truncated_paths.push(rel.clone());
             }
             if prev.size_bytes == size_u64 as i64 && prev.mtime_ns == mtime_ns {
-                let chunks_present = prev
-                    .chunk_hashes
-                    .iter()
-                    .all(|h| store.chunk_path(h).exists());
+                let chunks_present = prev.chunk_hashes.iter().all(|h| {
+                    *chunk_exists_cache
+                        .entry(*h)
+                        .or_insert_with(|| store.chunk_path(h).exists())
+                });
                 if chunks_present {
                     total_bytes = total_bytes.saturating_add(prev.size_bytes);
                     files_to_record.push((
@@ -317,13 +345,14 @@ fn load_latest_entries_map(conn: &Connection, root_id: &str) -> Result<HashMap<S
         return Ok(HashMap::new());
     };
     let mut stmt = conn.prepare(
-        "SELECT id, rel_path, size_bytes, mtime_ns, file_blake3
-         FROM file_entries WHERE snapshot_id = ?1 AND is_deleted = 0",
-    )?;
-    let mut fc_stmt = conn.prepare(
-        "SELECT chunk_hash FROM file_chunks WHERE entry_id = ?1 ORDER BY seq ASC",
+        "SELECT fe.id, fe.rel_path, fe.size_bytes, fe.mtime_ns, fe.file_blake3, fc.chunk_hash
+         FROM file_entries fe
+         LEFT JOIN file_chunks fc ON fc.entry_id = fe.id
+         WHERE fe.snapshot_id = ?1 AND fe.is_deleted = 0
+         ORDER BY fe.id ASC, fc.seq ASC",
     )?;
     let mut map = HashMap::new();
+    let mut current: Option<(i64, String, PrevEntry)> = None;
     let rows = stmt.query_map(params![snap_id], |r| {
         Ok((
             r.get::<_, i64>(0)?,
@@ -331,34 +360,43 @@ fn load_latest_entries_map(conn: &Connection, root_id: &str) -> Result<HashMap<S
             r.get::<_, i64>(2)?,
             r.get::<_, i64>(3)?,
             r.get::<_, Vec<u8>>(4)?,
+            r.get::<_, Option<Vec<u8>>>(5)?,
         ))
     })?;
     for row in rows {
-        let (entry_id, rel, size, mtime, blob) = row?;
-        if blob.len() != 32 {
-            continue;
+        let (entry_id, rel, size, mtime, blob, chunk_opt) = row?;
+        let matches_current =
+            matches!(current.as_ref(), Some((cur_id, _, _)) if *cur_id == entry_id);
+        if !matches_current {
+            if let Some((_, prev_rel, prev_entry)) = current.take() {
+                map.insert(prev_rel, prev_entry);
+            }
+            if blob.len() != 32 {
+                continue;
+            }
+            let mut h = [0u8; 32];
+            h.copy_from_slice(&blob);
+            current = Some((
+                entry_id,
+                rel,
+                PrevEntry {
+                    size_bytes: size,
+                    mtime_ns: mtime,
+                    file_blake3: h,
+                    chunk_hashes: Vec::new(),
+                },
+            ));
         }
-        let mut h = [0u8; 32];
-        h.copy_from_slice(&blob);
-        let ch_rows = fc_stmt.query_map(params![entry_id], |r| r.get::<_, Vec<u8>>(0))?;
-        let mut chunk_hashes = Vec::new();
-        for ch in ch_rows {
-            let b = ch?;
+        if let (Some((_, _, entry)), Some(b)) = (current.as_mut(), chunk_opt) {
             if b.len() == 32 {
                 let mut arr = [0u8; 32];
                 arr.copy_from_slice(&b);
-                chunk_hashes.push(arr);
+                entry.chunk_hashes.push(arr);
             }
         }
-        map.insert(
-            rel,
-            PrevEntry {
-                size_bytes: size,
-                mtime_ns: mtime,
-                file_blake3: h,
-                chunk_hashes,
-            },
-        );
+    }
+    if let Some((_, prev_rel, prev_entry)) = current {
+        map.insert(prev_rel, prev_entry);
     }
     Ok(map)
 }
@@ -591,13 +629,14 @@ pub fn snapshot_status(conn: &Connection, store: &ChunkStore) -> Result<Snapshot
 }
 
 pub fn recompute_chunk_ref_counts(conn: &Connection) -> Result<()> {
-    conn.execute("UPDATE chunks SET ref_count = 0", [])?;
-    conn.execute(
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
         "UPDATE chunks SET ref_count = COALESCE((
             SELECT COUNT(*) FROM file_chunks WHERE file_chunks.chunk_hash = chunks.hash
         ), 0)",
         [],
     )?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -826,4 +865,95 @@ pub fn create_simple_alert(
         ],
     )?;
     Ok(id)
+}
+
+#[cfg(test)]
+mod optimization_tests {
+    use super::*;
+    use crate::config::StorePaths;
+    use crate::db::{add_watched_root, list_alerts, open_store_db};
+    use crate::ipc_types::WatchAddRequest;
+
+    fn setup_store(tmp: &tempfile::TempDir) -> (Connection, ChunkStore, std::path::PathBuf, String) {
+        let paths = StorePaths::from_root(tmp.path().join("store"));
+        paths.ensure_dirs().unwrap();
+        let conn = open_store_db(&paths).unwrap();
+        let cs = ChunkStore::new(paths.chunks_dir.clone());
+        let root_dir = tmp.path().join("vault");
+        fs::create_dir_all(&root_dir).unwrap();
+        let added = add_watched_root(
+            &conn,
+            &WatchAddRequest {
+                path: root_dir.to_string_lossy().to_string(),
+                profile: "generic".to_string(),
+                heartbeat_glob: None,
+                ignore_globs: None,
+                disconnect_threshold_sec: None,
+                burst_delete_count: None,
+                burst_window_sec: None,
+                quota_bytes: None,
+                max_single_file_bytes: Some(0),
+                include_large_media: None,
+            },
+        )
+        .unwrap();
+        (conn, cs, root_dir, added.id)
+    }
+
+    #[test]
+    fn ignored_directories_are_pruned_before_descending() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (conn, cs, root_dir, root_id) = setup_store(&tmp);
+        fs::write(root_dir.join("note.md"), b"keep me").unwrap();
+        let nm = root_dir.join("node_modules/pkg");
+        fs::create_dir_all(&nm).unwrap();
+        fs::write(nm.join("ignored.js"), b"skip me").unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked = root_dir.join("node_modules/locked");
+            fs::create_dir_all(&locked).unwrap();
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        }
+
+        let outcome = create_snapshot(&conn, &cs, &root_id, "prune_test", false, &[]).unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked = root_dir.join("node_modules/locked");
+            let _ = fs::set_permissions(&locked, fs::Permissions::from_mode(0o755));
+        }
+
+        assert_eq!(outcome.snapshot.total_files, 1);
+        assert!(list_alerts(&conn, true).unwrap().is_empty());
+        let prev = load_latest_entries_map(&conn, &root_id).unwrap();
+        assert!(prev.contains_key("note.md"));
+        assert!(!prev.keys().any(|k| k.contains("node_modules")));
+    }
+
+    #[test]
+    fn single_join_latest_entries_reuses_empty_and_multichunk_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (conn, cs, root_dir, root_id) = setup_store(&tmp);
+        fs::write(root_dir.join("empty.txt"), b"").unwrap();
+        let big_data: Vec<u8> = (0usize..(1500 * 1024))
+            .map(|i| ((i.wrapping_mul(31) ^ (i >> 7)) & 0xff) as u8)
+            .collect();
+        fs::write(root_dir.join("multi.bin"), &big_data).unwrap();
+
+        let s1 = create_snapshot(&conn, &cs, &root_id, "first", false, &[]).unwrap();
+        assert_eq!(s1.snapshot.total_files, 2);
+        let prev = load_latest_entries_map(&conn, &root_id).unwrap();
+        assert_eq!(prev.len(), 2);
+        assert!(prev["empty.txt"].chunk_hashes.is_empty());
+        assert!(!prev["multi.bin"].chunk_hashes.is_empty());
+
+        let s2 = create_snapshot(&conn, &cs, &root_id, "second", false, &[]).unwrap();
+        assert_eq!(s2.new_chunks_written, 0);
+        assert_eq!(s2.snapshot.total_files, 2);
+        assert_eq!(s2.snapshot.total_bytes, big_data.len() as i64);
+        assert!(diff_snapshots(&conn, &s1.snapshot.id, &s2.snapshot.id).unwrap().is_empty());
+    }
 }

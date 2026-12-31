@@ -76,6 +76,7 @@ CREATE TABLE IF NOT EXISTS file_chunks (
   chunk_hash BLOB NOT NULL REFERENCES chunks(hash),
   PRIMARY KEY (entry_id, seq)
 );
+CREATE INDEX IF NOT EXISTS idx_file_chunks_hash ON file_chunks(chunk_hash);
 
 CREATE TABLE IF NOT EXISTS alerts (
   id TEXT PRIMARY KEY,
@@ -926,6 +927,41 @@ pub fn list_restore_presets(conn: &Connection) -> Result<Vec<RestorePreset>> {
     Ok(out)
 }
 
+pub fn get_restore_preset(conn: &Connection, id_or_name: &str) -> Result<RestorePreset> {
+    conn.query_row(
+        "SELECT id, name, sources_json, filter_json, dest_override, conflict_policy, created_at
+         FROM restore_presets WHERE id = ?1 OR name = ?1 ORDER BY created_at DESC LIMIT 1",
+        params![id_or_name],
+        row_to_restore_preset,
+    )
+    .optional()?
+    .ok_or_else(|| SsvError::NotFound(format!("restore preset '{id_or_name}'")))
+}
+
+pub fn delete_restore_preset(conn: &Connection, id_or_name: &str) -> Result<bool> {
+    let changed = conn.execute(
+        "DELETE FROM restore_presets WHERE id = ?1 OR name = ?1",
+        params![id_or_name],
+    )?;
+    Ok(changed > 0)
+}
+
+fn row_to_restore_preset(r: &rusqlite::Row<'_>) -> rusqlite::Result<RestorePreset> {
+    let sources_json: String = r.get(2)?;
+    let filter_json: String = r.get(3)?;
+    let sources: Vec<String> = serde_json::from_str(&sources_json).unwrap_or_default();
+    let filter: TrashQueryFilter = serde_json::from_str(&filter_json).unwrap_or_default();
+    Ok(RestorePreset {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        sources,
+        filter,
+        dest_override: r.get(4)?,
+        conflict_policy: r.get(5)?,
+        created_at: r.get(6)?,
+    })
+}
+
 #[cfg(test)]
 mod enable_toggle_tests {
     use super::*;
@@ -972,39 +1008,4 @@ mod enable_toggle_tests {
         assert!(reenabled.enabled);
         assert_eq!(list_snapshots(&conn, Some(&added.id), 10).unwrap().len(), 1);
     }
-}
-
-pub fn get_restore_preset(conn: &Connection, id_or_name: &str) -> Result<RestorePreset> {
-    conn.query_row(
-        "SELECT id, name, sources_json, filter_json, dest_override, conflict_policy, created_at
-         FROM restore_presets WHERE id = ?1 OR name = ?1 ORDER BY created_at DESC LIMIT 1",
-        params![id_or_name],
-        row_to_restore_preset,
-    )
-    .optional()?
-    .ok_or_else(|| SsvError::NotFound(format!("restore preset '{id_or_name}'")))
-}
-
-pub fn delete_restore_preset(conn: &Connection, id_or_name: &str) -> Result<bool> {
-    let changed = conn.execute(
-        "DELETE FROM restore_presets WHERE id = ?1 OR name = ?1",
-        params![id_or_name],
-    )?;
-    Ok(changed > 0)
-}
-
-fn row_to_restore_preset(r: &rusqlite::Row<'_>) -> rusqlite::Result<RestorePreset> {
-    let sources_json: String = r.get(2)?;
-    let filter_json: String = r.get(3)?;
-    let sources: Vec<String> = serde_json::from_str(&sources_json).unwrap_or_default();
-    let filter: TrashQueryFilter = serde_json::from_str(&filter_json).unwrap_or_default();
-    Ok(RestorePreset {
-        id: r.get(0)?,
-        name: r.get(1)?,
-        sources,
-        filter,
-        dest_override: r.get(4)?,
-        conflict_policy: r.get(5)?,
-        created_at: r.get(6)?,
-    })
 }
