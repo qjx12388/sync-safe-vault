@@ -111,7 +111,7 @@ fn handle_conn(stream: TcpStream, state: Arc<Mutex<MockState>>) -> std::io::Resu
     if reader.read_line(&mut req_line)? == 0 {
         return Ok(());
     }
-    let parts: Vec<&str> = req_line.trim().split_whitespace().collect();
+    let parts: Vec<&str> = req_line.split_whitespace().collect();
     if parts.len() < 2 {
         return Ok(());
     }

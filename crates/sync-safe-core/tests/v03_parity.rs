@@ -28,8 +28,10 @@ fn diagnostics_and_doctor_include_v03_redacted_metadata() {
     let tmp = tempfile::tempdir().unwrap();
     let paths = StorePaths::from_root(tmp.path().join("store"));
     let conn = open_store_db(&paths).unwrap();
-    let mut cfg = SsvConfig::default();
-    cfg.install_channel = "homebrew".to_string();
+    let cfg = SsvConfig {
+        install_channel: "homebrew".to_string(),
+        ..Default::default()
+    };
 
     let diag = export_diagnostics_with_context(&conn, &cfg, &paths, 123, false).unwrap();
     assert_eq!(diag.version, env!("CARGO_PKG_VERSION"));

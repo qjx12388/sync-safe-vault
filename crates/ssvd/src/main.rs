@@ -198,7 +198,7 @@ fn probe_loop(state: Arc<DaemonState>, shutdown: Arc<AtomicBool>) {
                     let _ = watchdog.evaluate_disconnect(&conn, &sample, recently_editing, in_grace);
                 }
                 idle_ticks = idle_ticks.wrapping_add(1);
-                if idle_ticks % 10 == 0 {
+                if idle_ticks.is_multiple_of(10) {
                     let _ = wal_passive_checkpoint(&conn);
                 }
             }

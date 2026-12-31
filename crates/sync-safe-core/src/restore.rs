@@ -353,20 +353,7 @@ pub fn execute_restore_job(
         processed_this_run += work_items.len();
     }
 
-    let final_status = if paused_early {
-        "paused"
-    } else {
-        let failed: i64 = conn.query_row(
-            "SELECT failed_items FROM restore_jobs WHERE id = ?1",
-            params![job_id],
-            |r| r.get(0),
-        )?;
-        if failed > 0 {
-            "completed"
-        } else {
-            "completed"
-        }
-    };
+    let final_status = if paused_early { "paused" } else { "completed" };
     conn.execute(
         "UPDATE restore_jobs SET status = ?1 WHERE id = ?2",
         params![final_status, job_id],
@@ -389,7 +376,7 @@ fn run_batch_parallel(
             .map(|it| restore_single_item(store, job_id, policy, dest_override, it))
             .collect();
     }
-    let chunk_sz = (items.len() + workers - 1) / workers;
+    let chunk_sz = items.len().div_ceil(workers);
     let mut all_outcomes = Vec::with_capacity(items.len());
     std::thread::scope(|s| {
         let handles: Vec<_> = items
@@ -629,10 +616,11 @@ pub fn sweep_orphan_restore_temps(dir: &Path) -> usize {
             continue;
         }
         if let Some(name) = e.file_name().to_str() {
-            if name.starts_with(".ssv-restore-") && name.ends_with(".tmp") {
-                if fs::remove_file(e.path()).is_ok() {
-                    removed += 1;
-                }
+            if name.starts_with(".ssv-restore-")
+                && name.ends_with(".tmp")
+                && fs::remove_file(e.path()).is_ok()
+            {
+                removed += 1;
             }
         }
     }

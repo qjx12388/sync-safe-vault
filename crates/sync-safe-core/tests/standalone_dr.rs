@@ -47,7 +47,7 @@ fn standalone_dr_recovers_50mib_and_cjk_notes_and_fails_on_tamper() {
         let mut state: u64 = 0x55aa_1234_9876_fedc;
         let mut buf = vec![0u8; 1024 * 1024];
         for _mb in 0..50 {
-            for chunk in buf.chunks_exact_mut(8) {
+            for chunk in buf.as_chunks_mut::<8>().0 {
                 state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
                 chunk.copy_from_slice(&state.to_le_bytes());
             }

@@ -51,8 +51,11 @@ pub struct SsvStoreHandle {
 ///
 /// Returns `NULL` on error; inspect `ssv_last_error()`.
 /// Free the returned handle with `ssv_store_close()`.
+///
+/// # Safety
+/// `store_dir` and `root_path` must be valid NUL-terminated C strings (or null, which returns `NULL`).
 #[no_mangle]
-pub extern "C" fn ssv_store_open(
+pub unsafe extern "C" fn ssv_store_open(
     store_dir: *const c_char,
     root_path: *const c_char,
 ) -> *mut SsvStoreHandle {
@@ -118,8 +121,12 @@ pub extern "C" fn ssv_store_open(
 ///
 /// Returns a heap-allocated NUL-terminated snapshot ID string that MUST be released
 /// via `ssv_free_string()`, or `NULL` on error (see `ssv_last_error()`).
+///
+/// # Safety
+/// `handle` must be a valid pointer returned by `ssv_store_open()`, `rel_path` a valid C string,
+/// and `data` valid for `len` bytes when `len > 0` (null pointers return `NULL`).
 #[no_mangle]
-pub extern "C" fn ssv_checkpoint_file(
+pub unsafe extern "C" fn ssv_checkpoint_file(
     handle: *mut SsvStoreHandle,
     rel_path: *const c_char,
     data: *const u8,
@@ -170,8 +177,12 @@ pub extern "C" fn ssv_checkpoint_file(
 /// verifying full BLAKE3 integrity before renaming into place.
 ///
 /// Returns `0` on success, or `-1` on error (inspect `ssv_last_error()`).
+///
+/// # Safety
+/// `handle` must be a valid pointer returned by `ssv_store_open()`, and `rel_path`/`dest_path`
+/// must be valid NUL-terminated C strings (null pointers return `-1`).
 #[no_mangle]
-pub extern "C" fn ssv_restore_latest(
+pub unsafe extern "C" fn ssv_restore_latest(
     handle: *mut SsvStoreHandle,
     rel_path: *const c_char,
     dest_path: *const c_char,
@@ -241,8 +252,11 @@ pub extern "C" fn ssv_last_error() -> *const c_char {
 }
 
 /// Releases a string previously returned by `ssv_checkpoint_file()`. Safe on `NULL`.
+///
+/// # Safety
+/// `ptr` must be null or a pointer previously returned by `ssv_checkpoint_file()` and not yet freed.
 #[no_mangle]
-pub extern "C" fn ssv_free_string(ptr: *mut c_char) {
+pub unsafe extern "C" fn ssv_free_string(ptr: *mut c_char) {
     if !ptr.is_null() {
         unsafe {
             let _ = CString::from_raw(ptr);
@@ -251,8 +265,11 @@ pub extern "C" fn ssv_free_string(ptr: *mut c_char) {
 }
 
 /// Closes and frees a handle returned by `ssv_store_open()`. Safe on `NULL`.
+///
+/// # Safety
+/// `handle` must be null or a pointer previously returned by `ssv_store_open()` and not yet closed.
 #[no_mangle]
-pub extern "C" fn ssv_store_close(handle: *mut SsvStoreHandle) {
+pub unsafe extern "C" fn ssv_store_close(handle: *mut SsvStoreHandle) {
     if !handle.is_null() {
         unsafe {
             let _ = Box::from_raw(handle);

@@ -473,10 +473,8 @@ impl ChunkStore {
                 continue;
             }
             if let Some(name) = entry.file_name().to_str() {
-                if name.starts_with(".tmp-") {
-                    if fs::remove_file(entry.path()).is_ok() {
-                        removed += 1;
-                    }
+                if name.starts_with(".tmp-") && fs::remove_file(entry.path()).is_ok() {
+                    removed += 1;
                 }
             }
         }

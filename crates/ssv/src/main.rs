@@ -325,49 +325,52 @@ enum ConflictsCmd {
     },
 }
 
+#[derive(clap::Args, Debug)]
+struct ReplicaConfigureArgs {
+    /// local | local-dir | s3 | r2 | webdav
+    #[arg(long, default_value = "local")]
+    backend: String,
+    /// Local/NAS/USB directory path (for local / local-dir backends)
+    #[arg(long)]
+    path: Option<PathBuf>,
+    /// Remote endpoint URL (for s3 | r2 | webdav backends)
+    #[arg(long)]
+    endpoint: Option<String>,
+    /// Bucket name (for s3 | r2 backends)
+    #[arg(long)]
+    bucket: Option<String>,
+    /// Signing region (default: 'auto' for r2, 'us-east-1' for s3)
+    #[arg(long)]
+    region: Option<String>,
+    /// Optional bucket/directory prefix scoping multiple vaults
+    #[arg(long)]
+    prefix: Option<String>,
+    /// Use path-style S3 URLs (MinIO / custom endpoints)
+    #[arg(long)]
+    path_style: bool,
+    /// Access key ID (or SSV_S3_ACCESS_KEY_ID; stored only in OS keyring / 0600 fallback)
+    #[arg(long)]
+    access_key_id: Option<String>,
+    /// Secret access key (or SSV_S3_SECRET_ACCESS_KEY; NEVER written to SQLite/TOML/logs)
+    #[arg(long)]
+    secret_access_key: Option<String>,
+    /// Optional session token (or SSV_S3_SESSION_TOKEN)
+    #[arg(long)]
+    session_token: Option<String>,
+    /// WebDAV username (or SSV_WEBDAV_USER)
+    #[arg(long)]
+    username: Option<String>,
+    /// WebDAV password (or SSV_WEBDAV_PASSWORD; NEVER written to SQLite/TOML/logs)
+    #[arg(long)]
+    password: Option<String>,
+    /// Optional passphrase (falls back to SSV_REPLICA_PASSPHRASE env var)
+    #[arg(long)]
+    passphrase: Option<String>,
+}
+
 #[derive(Subcommand, Debug)]
 enum ReplicaCmd {
-    Configure {
-        /// local | local-dir | s3 | r2 | webdav
-        #[arg(long, default_value = "local")]
-        backend: String,
-        /// Local/NAS/USB directory path (for local / local-dir backends)
-        #[arg(long)]
-        path: Option<PathBuf>,
-        /// Remote endpoint URL (for s3 | r2 | webdav backends)
-        #[arg(long)]
-        endpoint: Option<String>,
-        /// Bucket name (for s3 | r2 backends)
-        #[arg(long)]
-        bucket: Option<String>,
-        /// Signing region (default: 'auto' for r2, 'us-east-1' for s3)
-        #[arg(long)]
-        region: Option<String>,
-        /// Optional bucket/directory prefix scoping multiple vaults
-        #[arg(long)]
-        prefix: Option<String>,
-        /// Use path-style S3 URLs (MinIO / custom endpoints)
-        #[arg(long)]
-        path_style: bool,
-        /// Access key ID (or SSV_S3_ACCESS_KEY_ID; stored only in OS keyring / 0600 fallback)
-        #[arg(long)]
-        access_key_id: Option<String>,
-        /// Secret access key (or SSV_S3_SECRET_ACCESS_KEY; NEVER written to SQLite/TOML/logs)
-        #[arg(long)]
-        secret_access_key: Option<String>,
-        /// Optional session token (or SSV_S3_SESSION_TOKEN)
-        #[arg(long)]
-        session_token: Option<String>,
-        /// WebDAV username (or SSV_WEBDAV_USER)
-        #[arg(long)]
-        username: Option<String>,
-        /// WebDAV password (or SSV_WEBDAV_PASSWORD; NEVER written to SQLite/TOML/logs)
-        #[arg(long)]
-        password: Option<String>,
-        /// Optional passphrase (falls back to SSV_REPLICA_PASSPHRASE env var)
-        #[arg(long)]
-        passphrase: Option<String>,
-    },
+    Configure(Box<ReplicaConfigureArgs>),
     Status,
     Push {
         #[arg(long)]
@@ -435,7 +438,7 @@ fn print_output<T: serde::Serialize>(json_mode: bool, value: &T, human: impl FnO
     Ok(())
 }
 
-fn run_recover_standalone(
+struct StandaloneRecoverArgs {
     replica: String,
     key_file: Option<PathBuf>,
     passphrase_stdin: bool,
@@ -449,7 +452,24 @@ fn run_recover_standalone(
     prefix: Option<String>,
     path_style: bool,
     json_mode: bool,
-) -> Result<()> {
+}
+
+fn run_recover_standalone(args: StandaloneRecoverArgs) -> Result<()> {
+    let StandaloneRecoverArgs {
+        replica,
+        key_file,
+        passphrase_stdin,
+        verify_all,
+        dest,
+        snapshot,
+        all_snapshots,
+        report_out,
+        endpoint,
+        region,
+        prefix,
+        path_style,
+        json_mode,
+    } = args;
     use std::io::Read as _;
     let is_remote = replica.starts_with("s3://")
         || replica.starts_with("r2://")
@@ -604,7 +624,7 @@ fn main() -> Result<()> {
         path_style,
     } = cli.command
     {
-        return run_recover_standalone(
+        return run_recover_standalone(StandaloneRecoverArgs {
             replica,
             key_file,
             passphrase_stdin,
@@ -617,8 +637,8 @@ fn main() -> Result<()> {
             region,
             prefix,
             path_style,
-            cli.json,
-        );
+            json_mode: cli.json,
+        });
     }
 
     let paths = match cli.store {
@@ -1112,21 +1132,22 @@ fn main() -> Result<()> {
             }
         },
         Commands::Replica { action } => match action {
-            ReplicaCmd::Configure {
-                backend,
-                path,
-                endpoint,
-                bucket,
-                region,
-                prefix,
-                path_style,
-                access_key_id,
-                secret_access_key,
-                session_token,
-                username,
-                password,
-                passphrase,
-            } => {
+            ReplicaCmd::Configure(boxed) => {
+                let ReplicaConfigureArgs {
+                    backend,
+                    path,
+                    endpoint,
+                    bucket,
+                    region,
+                    prefix,
+                    path_style,
+                    access_key_id,
+                    secret_access_key,
+                    session_token,
+                    username,
+                    password,
+                    passphrase,
+                } = *boxed;
                 let pw = passphrase
                     .or_else(|| std::env::var("SSV_REPLICA_PASSPHRASE").ok())
                     .ok_or_else(|| {

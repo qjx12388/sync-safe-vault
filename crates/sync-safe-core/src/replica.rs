@@ -701,7 +701,8 @@ pub fn push_replica_streaming(
             "SELECT id, snapshot_id, rel_path, size_bytes, mtime_ns, file_blake3, is_deleted
              FROM file_entries WHERE id > ?1 ORDER BY id ASC LIMIT ?2",
         )?;
-        let batch: Vec<(i64, String, String, i64, i64, Vec<u8>, bool)> = entry_stmt
+        type ReplicaEntryRow = (i64, String, String, i64, i64, Vec<u8>, bool);
+        let batch: Vec<ReplicaEntryRow> = entry_stmt
             .query_map(params![last_entry_id, MANIFEST_EXPORT_PAGE_SIZE as i64], |r| {
                 Ok((
                     r.get(0)?,

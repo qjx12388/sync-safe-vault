@@ -89,7 +89,7 @@ pub fn unix_ns_to_filetime(unix_ns: i64) -> i64 {
 
 fn decode_utf16le_null_terminated(slice: &[u8]) -> Result<String> {
     let mut units = Vec::with_capacity(slice.len() / 2);
-    for chunk in slice.chunks_exact(2) {
+    for chunk in slice.as_chunks::<2>().0 {
         let u = u16::from_le_bytes([chunk[0], chunk[1]]);
         if u == 0 {
             break;
