@@ -313,14 +313,14 @@ pub fn trash_accessible() -> bool {
         if dirs.is_empty() {
             return true;
         }
-        return dirs.iter().all(|d| {
+        dirs.iter().all(|d| {
             let info = d.join("info");
             if info.exists() {
                 fs::read_dir(info).is_ok()
             } else {
                 fs::read_dir(d).is_ok()
             }
-        });
+        })
     }
     #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
     {
