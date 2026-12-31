@@ -31,11 +31,11 @@ jobs:
         run: |
           set -euo pipefail
           PRS=$(gh pr list -R "$REPO" --author "app/dependabot" --state open --json number,title,isDraft,headRefOid,mergeable)
-          echo "$PRS" | python3 - "$REPO" <<'PY'
-          import json, re, subprocess, sys
+          PRS_JSON="$PRS" python3 - "$REPO" <<'PY'
+          import json, os, re, subprocess, sys
 
           repo = sys.argv[1]
-          prs = json.load(sys.stdin)
+          prs = json.loads(os.environ.get("PRS_JSON") or "[]")
           if not prs:
               print("No open Dependabot PRs.")
               sys.exit(0)
