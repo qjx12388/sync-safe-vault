@@ -1,0 +1,92 @@
+name: Scheduled Ops Monitor
+
+on:
+  schedule:
+    - cron: '30 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: ops-monitor
+  cancel-in-progress: true
+
+jobs:
+  health-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust stable with clippy
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Strict workspace clippy check
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Golden vectors & schema migration check
+        run: cargo test -p sync-safe-core --test golden_vectors -- --nocapture
+
+      - name: Zero HTTP/TLS dependency gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          for FLAGS in "" "--no-default-features"; do
+            TREE=$(cargo tree -p sync-safe-core $FLAGS -e normal)
+            if echo "$TREE" | grep -E '\b(reqwest|hyper|rustls|openssl|native-tls|curl|ureq|h2|http)\b'; then
+              echo "::error::Forbidden HTTP/TLS dependency detected in sync-safe-core ($FLAGS)"
+              exit 1
+            fi
+          done
+          echo "OK: zero HTTP/TLS dependencies"
+
+      - name: Tray UI i18n parity & production npm audit
+        working-directory: apps/tray-ui
+        run: |
+          npm ci
+          npm run check-i18n
+          npm audit --omit=dev --audit-level=high
+
+      - name: Probe live GitHub Pages & latest release SHA256SUMS.txt
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://qjx12388.github.io/sync-safe-vault/ | grep -qi "SyncSafeVault"
+          SUMS_URL=$(gh release view -R "$REPO" --json assets --jq '.assets[] | select(.name == "SHA256SUMS.txt") | .url')
+          test -n "$SUMS_URL"
+          curl -fsSIL "$SUMS_URL" > /dev/null
+          echo "OK: GitHub Pages and SHA256SUMS.txt reachable"
+
+      - name: Sync self-healing incident issue
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          JOB_STATUS: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          TITLE="[Ops] Scheduled Health Check Failed"
+          EXISTING=$(gh issue list -R "$REPO" --label ops --state open --json number,title --jq ".[] | select(.title == \"$TITLE\") | .number" | head -n 1 || true)
+          if [ "$JOB_STATUS" != "success" ]; then
+            if [ -n "$EXISTING" ]; then
+              gh issue comment "$EXISTING" -R "$REPO" --body "Scheduled health check failed again: $RUN_URL"
+            else
+              gh issue create -R "$REPO" --title "$TITLE" --label ops --body "Automated daily health monitor detected a failure.\n\n- Run: $RUN_URL\n- This issue will auto-close once the scheduled monitor passes again."
+            fi
+          elif [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" -R "$REPO" --body "Recovered: scheduled health check passed ($RUN_URL). Auto-closing."
+            gh issue close "$EXISTING" -R "$REPO"
+          fi

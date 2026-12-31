@@ -1,0 +1,92 @@
+name: Dependabot Auto-Merge
+
+on:
+  workflow_run:
+    workflows: ["CI", "Chaos & Format Freeze CI"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  checks: read
+
+concurrency:
+  group: dependabot-automerge
+  cancel-in-progress: false
+
+jobs:
+  automerge:
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'pull_request' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.actor.login == 'dependabot[bot]')
+    steps:
+      - name: Auto-merge green minor/patch Dependabot PRs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          PRS=$(gh pr list -R "$REPO" --author "app/dependabot" --state open --json number,title,isDraft,headRefOid,mergeable)
+          echo "$PRS" | python3 - "$REPO" <<'PY'
+          import json, re, subprocess, sys
+
+          repo = sys.argv[1]
+          prs = json.load(sys.stdin)
+          if not prs:
+              print("No open Dependabot PRs.")
+              sys.exit(0)
+
+          def is_major_bump(title: str) -> bool:
+              m = re.search(r"from\s+v?(\d+)\.\d+.*?\bto\s+v?(\d+)\.\d+", title, re.I)
+              return bool(m and m.group(1) != m.group(2))
+
+          for pr in prs:
+              num = str(pr["number"])
+              title = pr["title"]
+              sha = pr["headRefOid"]
+              if pr.get("isDraft"):
+                  print(f"SKIP #{num}: draft ({title})")
+                  continue
+              if pr.get("mergeable") == "CONFLICTING":
+                  print(f"SKIP #{num}: merge conflict ({title})")
+                  continue
+              if is_major_bump(title):
+                  print(f"SKIP #{num}: major version bump requires manual review ({title})")
+                  continue
+
+              out = subprocess.check_output(
+                  ["gh", "api", f"repos/{repo}/commits/{sha}/check-runs"],
+                  text=True,
+              )
+              runs = json.loads(out).get("check_runs", [])
+              if not runs:
+                  print(f"SKIP #{num}: no check-runs yet ({title})")
+                  continue
+              incomplete = [r["name"] for r in runs if r.get("status") != "completed"]
+              failed = [
+                  f"{r['name']}={r.get('conclusion')}"
+                  for r in runs
+                  if r.get("conclusion") not in ("success", "neutral", "skipped")
+              ]
+              if incomplete:
+                  print(f"SKIP #{num}: waiting on checks {incomplete}")
+                  continue
+              if failed:
+                  print(f"SKIP #{num}: failing checks {failed}")
+                  continue
+
+              print(f"MERGE #{num}: {title}")
+              proc = subprocess.run(
+                  ["gh", "pr", "merge", num, "-R", repo, "--squash", "--delete-branch"],
+                  text=True,
+                  capture_output=True,
+              )
+              if proc.returncode != 0:
+                  print(f"::warning::Could not auto-merge #{num} (may touch workflows or require manual auth): {proc.stderr.strip()}")
+              else:
+                  print(proc.stdout.strip() or f"Merged #{num}")
+          PY
